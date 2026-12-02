@@ -1,0 +1,619 @@
+from contextlib import closing
+from itertools import islice
+from pathlib import Path
+import json
+import math
+import sqlite3
+
+import numpy as np
+
+import memory_graph as graph
+from ollama_local import EMBEDDING_MODEL, embed
+from vector_index import AliasLookup, CandidateSearch
+
+
+DEFAULT_DB = Path(__file__).resolve().parent / "memory.sqlite3"
+DUPLICATE_COSINE = 0.84
+FACET_CLOSE = 0.55
+ADAPTIVE_SCORE_GAP = 0.06
+QUERY_INSTRUCTION = "Given a cue from a conversation, retrieve relevant saved memories."
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT,
+    body TEXT
+);
+CREATE TABLE IF NOT EXISTS sections (
+    id INTEGER PRIMARY KEY,
+    memory_id INTEGER NOT NULL REFERENCES memories(id),
+    label TEXT NOT NULL,
+    body TEXT NOT NULL,
+    UNIQUE(memory_id, label),
+    UNIQUE(memory_id, id)
+);
+CREATE TABLE IF NOT EXISTS cues (
+    id INTEGER PRIMARY KEY,
+    memory_id INTEGER NOT NULL REFERENCES memories(id),
+    section_id INTEGER,
+    cue_text TEXT NOT NULL,
+    source TEXT,
+    vector TEXT NOT NULL,
+    FOREIGN KEY(memory_id, section_id) REFERENCES sections(memory_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS distinct_cues
+    ON cues(memory_id, ifnull(section_id, 0), cue_text COLLATE NOCASE, (source IS NULL));
+CREATE INDEX IF NOT EXISTS saved_aliases_by_id ON cues(id) WHERE source IS NOT NULL;
+"""
+
+
+def required_text(value, label):
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{label} must contain text.")
+    return value
+
+
+def unit_vector(vector):
+    length = math.hypot(*vector)
+    if not length or not math.isfinite(length):
+        raise ValueError("The embedding model returned an invalid vector.")
+    return [value / length for value in vector]
+
+
+def cosine(left, right):
+    return math.fsum(a * b for a, b in zip(left, right, strict=True))
+
+
+def encode_vector(vector):
+    return np.asarray(vector, dtype="<f4").tobytes()
+
+
+def decode_vector(value):
+    if isinstance(value, bytes):
+        return np.frombuffer(value, dtype="<f4")
+    # Databases created by the original prototype stored vectors as JSON text.
+    return np.asarray(json.loads(value), dtype="<f4")
+
+
+def normalized_sections(sections):
+    return sorted((" ".join(label.casefold().split()), " ".join(body.split())) for label, body in sections)
+
+
+def reciprocal_ranks(signal):
+    ranks = np.empty(len(signal), dtype=np.int32)
+    ranks[np.argsort(-signal, kind="stable")] = np.arange(1, len(signal) + 1)
+    return 21 / (20 + ranks)
+
+
+def prepare_record(title, sections, description=None, body=None):
+    title = required_text(title, "Title")
+    description = required_text(description, "Description") if description is not None else None
+    body = required_text(body, "Body") if body is not None else None
+    cleaned = [
+        (required_text(label, "Section label"), required_text(body, "Section body"))
+        for label, body in (sections or {}).items()
+    ]
+    if not body and not cleaned:
+        raise ValueError("Provide a Markdown body or at least one section.")
+    if len({label.casefold() for label, _ in cleaned}) != len(cleaned):
+        raise ValueError("Use unique section labels.")
+    section_texts = [f"{label}: {body}" for label, body in cleaned]
+    summary = description or "\n".join(part for part in [body, *section_texts] if part)
+    texts = [f"{title}\n{summary}", *section_texts]
+    return title, cleaned, description, body, texts
+
+
+def insert_record(connection, title, sections, description, body, texts, vectors):
+    memory_id = connection.execute(
+        "INSERT INTO memories(title, description, body) VALUES (?, ?, ?)", (title, description, body),
+    ).lastrowid
+    section_ids = [None]
+    for label, body in sections:
+        section_ids.append(connection.execute(
+            "INSERT INTO sections(memory_id, label, body) VALUES (?, ?, ?)", (memory_id, label, body),
+        ).lastrowid)
+    connection.executemany(
+        "INSERT INTO cues(memory_id, section_id, cue_text, vector) VALUES (?, ?, ?, ?)",
+        ((memory_id, section_id, text, encode_vector(vector))
+         for section_id, text, vector in zip(section_ids, texts, vectors, strict=True)),
+    )
+    return memory_id, section_ids[1:]
+
+
+def pack_search_matrix(rows):
+    groups = np.asarray([row["memory_id"] for row in rows])
+    starts = np.r_[0, np.flatnonzero(groups[1:] != groups[:-1]) + 1]
+    cue_ids = [row["id"] for row in rows]
+    matrix = np.stack([decode_vector(row["vector"]) for row in rows])
+    aliases = AliasLookup()
+    for index, row in enumerate(rows):
+        if row["alias"]:
+            aliases.add(index, row["alias"])
+    return cue_ids, starts, matrix, aliases
+
+
+class MemoryStore:
+    def __init__(self, path=DEFAULT_DB):
+        self.path = Path(path)
+        self._search_cache = {}
+        self._candidate_search = CandidateSearch(decode_vector)
+        with closing(self.connect()) as connection, connection:
+            connection.executescript(SCHEMA + graph.SCHEMA)
+            connection.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(memories)")}
+            for column in ("description", "body"):
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE memories ADD COLUMN {column} TEXT")
+            connection.execute(
+                "INSERT OR IGNORE INTO settings VALUES ('embedding_model', ?)",
+                (EMBEDDING_MODEL,),
+            )
+            saved_model = connection.execute(
+                "SELECT value FROM settings WHERE name = 'embedding_model'"
+            ).fetchone()[0]
+            if saved_model != EMBEDDING_MODEL:
+                raise ValueError(f"This database was indexed with {saved_model}.")
+
+    def connect(self):
+        connection = sqlite3.connect(self.path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def remember(self, title, sections=None, save_if_similar=False, *, description=None, body=None):
+        title, cleaned, description, body, texts = prepare_record(title, sections, description, body)
+        vectors = [unit_vector(vector) for vector in embed(texts)]
+
+        with closing(self.connect()) as connection, connection:
+            # Serialize the duplicate check with insertion so retries cannot race each other.
+            connection.execute("BEGIN IMMEDIATE")
+            previous = connection.execute(
+                """SELECT m.id AS memory_id, m.title, m.body, c.vector FROM memories AS m
+                   JOIN cues AS c ON c.memory_id = m.id WHERE c.section_id IS NULL AND c.source IS NULL
+                   ORDER BY m.id"""
+            ).fetchall()
+            ranked = sorted(
+                ((cosine(vectors[0], decode_vector(row["vector"])), row) for row in previous),
+                key=lambda pair: pair[0], reverse=True,
+            )
+            similar = [
+                {"memory_id": row["memory_id"], "title": row["title"], "score": round(score, 4)}
+                for score, row in ranked[:3]
+            ]
+
+            proposed_sections = normalized_sections(cleaned)
+            memory_id = None
+            for row in previous:
+                if row["body"] != body or " ".join(row["title"].casefold().split()) != " ".join(title.casefold().split()):
+                    continue
+                existing_sections = connection.execute(
+                    "SELECT label, body FROM sections WHERE memory_id = ?", (row["memory_id"],)
+                )
+                if normalized_sections(existing_sections) == proposed_sections:
+                    memory_id = row["memory_id"]
+                    break
+
+            status = "already_saved"
+            if memory_id is None:
+                if ranked and ranked[0][0] >= DUPLICATE_COSINE and not save_if_similar:
+                    return {"status": "possible_duplicate", "similar_memories": similar}
+                status = "saved"
+                memory_id, _ = insert_record(connection, title, cleaned, description, body, texts, vectors)
+        return {"status": status, **self.read(memory_id), "similar_memories": similar}
+
+    def add_cue(self, memory_id, section_id, cue, source):
+        cue = required_text(cue, "Cue")
+        source = required_text(source, "Source")
+        with closing(self.connect()) as connection:
+            graph.describe(connection, (memory_id, section_id))
+
+        vector = encode_vector(unit_vector(embed([cue])[0]))
+        with closing(self.connect()) as connection, connection:
+            added = connection.execute(
+                """INSERT INTO cues(memory_id, section_id, cue_text, source, vector)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                (memory_id, section_id, cue, source, vector),
+            ).rowcount == 1
+        return {"memory_id": memory_id, "section_id": section_id, "cue": cue, "added": added}
+
+    def link(self, source, relation, target, evidence):
+        if relation not in graph.RELATIONS:
+            raise ValueError("Use part_of, references, or derived_from. Use correct_memory for a correction.")
+        evidence = required_text(evidence, "Evidence")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            graph.describe(connection, source)
+            graph.describe(connection, target)
+            return graph.add(connection, source, relation, target, evidence)
+
+    def correct(self, previous, title, sections, evidence, *, description=None, body=None):
+        evidence = required_text(evidence, "Evidence")
+        if previous[1] is not None and (body is not None or len(sections or {}) != 1):
+            raise ValueError("A section correction must provide exactly one replacement section.")
+        carry_sections = previous[1] is None and sections is None
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN")
+            original = self._read_at(connection, previous, historical=True)
+            if carry_sections:
+                existing = graph.successor(connection, previous)
+                inherited = (self._read_at(connection, graph.endpoint(existing, "source"), historical=True)
+                             if existing else self._read_at(connection, previous, historical=False))
+                if any("body" not in item for item in inherited["sections"]):
+                    raise ValueError("Pass sections explicitly because a section was replaced by a whole memory.")
+                sections = {item["label"]: item["body"] for item in inherited["sections"]}
+            primary = connection.execute(
+                "SELECT cue_text, vector FROM cues WHERE memory_id = ? AND section_id IS NULL AND source IS NULL",
+                (previous[0],),
+            ).fetchone()
+        if previous[1] is None:
+            if original.get("body") is not None and body is None:
+                raise ValueError("Include the complete Markdown body in a whole-memory correction. Update its facts and the description together.")
+            if description is None:
+                description = original.get("description")
+        title, cleaned, description, body, texts = prepare_record(title, sections, description, body)
+        if primary and primary["cue_text"] == texts[0]:
+            vectors = [decode_vector(primary["vector"])]
+            if texts[1:]:
+                vectors.extend(unit_vector(vector) for vector in embed(texts[1:]))
+        else:
+            vectors = [unit_vector(vector) for vector in embed(texts)]
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            graph.describe(connection, previous)
+            existing = graph.successor(connection, previous)
+            if existing is not None:
+                replacement = graph.endpoint(existing, "source")
+                saved = self._read_at(connection, replacement, historical=True)
+                existing_sections = ([(saved["section"], saved["text"])] if replacement[1] is not None else
+                                     [(item["label"], item["body"]) for item in saved["sections"]])
+                if (saved["title"] != title or saved.get("body") != body
+                        or saved.get("description") != description
+                        or normalized_sections(existing_sections) != normalized_sections(cleaned)):
+                    raise ValueError("This version already has a correction. Read the current version before editing.")
+                return {"status": "already_corrected", "correction": dict(existing),
+                        **self._read_at(connection, previous, historical=False)}
+            if graph.current(connection, previous) != previous:
+                raise ValueError("This record has been replaced. Read the current version before editing.")
+            if carry_sections and self._read_at(connection, previous, historical=False)["sections"] != inherited["sections"]:
+                raise ValueError("A section changed during this edit. Read the current memory and retry.")
+            memory_id, section_ids = insert_record(connection, title, cleaned, description, body, texts, vectors)
+            replacement = (memory_id, section_ids[0] if previous[1] is not None else None)
+            link = graph.add(connection, replacement, "supersedes", previous, evidence)
+            return {"status": "corrected", "correction": link,
+                    **self._read_at(connection, previous, historical=False)}
+
+    def _read_at(self, connection, requested, historical):
+        ref = requested if historical else graph.current(connection, requested)
+        result = graph.describe(connection, ref)
+        if ref[1] is None:
+            del result["section_id"]
+            result["sections"] = []
+            sections = connection.execute(
+                "SELECT id AS section_id, label, body FROM sections WHERE memory_id = ? ORDER BY id", (ref[0],),
+            )
+            for row in sections:
+                section = (ref[0], row["section_id"])
+                resolved = section if historical else graph.current(connection, section)
+                if resolved == section:
+                    result["sections"].append(dict(row))
+                    continue
+                replacement = graph.describe(connection, resolved)
+                updated = {**graph.ref_dict(resolved), "label": replacement.get("section", row["label"]),
+                           "resolved_from": graph.ref_dict(section)}
+                if resolved[1] is not None:
+                    updated["body"] = replacement["text"]
+                else:
+                    updated["replacement_title"] = replacement["title"]
+                result["sections"].append(updated)
+        if requested != ref:
+            result["resolved_from"] = graph.ref_dict(requested)
+        return result
+
+    def read(self, memory_id, section_id=None, historical=False):
+        ref = (memory_id, section_id)
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN")
+            graph.describe(connection, ref)
+            return self._read_at(connection, ref, historical)
+
+    def links(self, memory_id, section_id=None, historical=False, limit=20):
+        if not 1 <= limit <= 30:
+            raise ValueError("Link limit must be between 1 and 30.")
+        ref = (memory_id, section_id)
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN")
+            graph.describe(connection, ref)
+            links = []
+            for edge, direction, neighbor in graph.neighbors(connection, ref, historical):
+                if len(links) == limit:
+                    return {"links": links, "truncated": True}
+                result = graph.describe(connection, neighbor)
+                result.pop("text", None)
+                result.pop("body", None)
+                item = {**dict(edge), "direction": direction, "neighbor": result}
+                if edge["relation"] == "derived_from":
+                    original = graph.endpoint(edge, "target")
+                    current_target = graph.current(connection, original)
+                    if current_target != original:
+                        item["current_target"] = graph.ref_dict(current_target)
+                links.append(item)
+            return {"links": links, "truncated": False}
+
+    def related(self, matches, limit=8):
+        if not 1 <= limit <= 12:
+            raise ValueError("Related limit must be between 1 and 12.")
+        seeds = [(match["memory_id"], match.get("section_id")) for match in matches[:3]]
+        seen = {(match["memory_id"], match.get("section_id")) for match in matches}
+        results = []
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN")
+            direct = [(seed, edge, direction, neighbor) for seed in seeds
+                      for edge, direction, neighbor in islice(graph.neighbors(connection, seed, expandable=True), 32)]
+            plans = {}
+            plan_edges = {}
+            for seed, edge, direction, neighbor in direct:
+                if edge["relation"] == "part_of":
+                    plan = neighbor if direction == "outgoing" else graph.current(connection, graph.endpoint(edge, "target"))
+                    plan_edges[(edge["id"], direction, seed)] = plan
+                    plans.setdefault(plan, {}).setdefault(seed[0], (seed, edge["id"] if direction == "outgoing" else None))
+
+            def append(seed, edge, direction, neighbor, plan=None, through=None):
+                if len(results) >= limit or neighbor in seen or (neighbor[0], None) in seen:
+                    return
+                seen.add(neighbor)
+                result = self._read_at(connection, neighbor, historical=False)
+                if "sections" in result:
+                    result["preview_sections"] = result.pop("sections")[:2]
+                    for section in result["preview_sections"]:
+                        if "body" in section:
+                            section["body"] = section["body"][:400]
+                if "text" in result:
+                    result["text"] = result["text"][:400]
+                if "body" in result:
+                    result["body"] = result["body"][:400]
+                result["via"] = {"link_id": edge["id"], "relation": edge["relation"], "direction": direction,
+                                 "seed": graph.ref_dict(seed)}
+                if plan is not None:
+                    result["via"]["plan"] = graph.ref_dict(plan)
+                if through is not None:
+                    result["via"]["through_link_id"] = through
+                results.append(result)
+
+            selected_plan = None
+            if plans:
+                strongest = max(map(len, plans.values()))
+                leading = [plan for plan, support in plans.items() if len(support) == strongest]
+                if len(leading) == 1:
+                    selected_plan = leading[0]
+                    support = plans[selected_plan]
+                    seed, through = support.get(selected_plan[0], next(iter(support.values())))
+                    for edge, direction, neighbor in islice(graph.neighbors(connection, selected_plan, expandable=True), 32):
+                        if edge["relation"] == "part_of" and direction == "incoming":
+                            append(seed, edge, direction, neighbor, selected_plan, through)
+            for seed, edge, direction, neighbor in direct:
+                plan = plan_edges.get((edge["id"], direction, seed))
+                if direction == "incoming" and plan is not None and plan != selected_plan:
+                    continue
+                append(seed, edge, direction, neighbor, plan)
+        return results
+
+    def _search_matrix(self, connection, primary_only=False):
+        # The memory API only appends cues. A new cue ID invalidates the snapshot.
+        version = connection.execute("SELECT max(id) FROM cues").fetchone()[0]
+        if version is None:
+            return None
+        cached = self._search_cache.get(primary_only)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+        rows = connection.execute(
+            """SELECT id, memory_id, vector, CASE WHEN source IS NOT NULL THEN cue_text END AS alias
+               FROM cues WHERE ? = 0 OR section_id IS NULL OR source IS NOT NULL
+               ORDER BY memory_id, section_id IS NOT NULL OR source IS NOT NULL, id""", (primary_only,),
+        ).fetchall()
+        index = pack_search_matrix(rows)
+        self._search_cache[primary_only] = (version, index)
+        return index
+
+    def _candidate_matrix(self, connection, backend, vectors, query, strategy, adaptive, limit):
+        ids, stats, snapshot = self._candidate_search.find(connection, backend, vectors, query, strategy, adaptive, limit)
+        rows = []
+        if ids:
+            ordered = sorted(ids)
+            for start in range(0, len(ordered), 500):
+                batch = ordered[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows.extend(connection.execute(
+                    f"""SELECT id, memory_id, vector, CASE WHEN source IS NOT NULL THEN cue_text END AS alias
+                        FROM cues WHERE memory_id IN ({placeholders}) AND id <= ? ORDER BY memory_id, id""",
+                    (*batch, snapshot),
+                ))
+        if not rows:
+            connection.execute("BEGIN")
+            index = self._search_matrix(connection)
+            stats.update(path="exact_fallback")
+        else:
+            index = pack_search_matrix(rows)
+        stats["candidate_memories"] = len(index[1]) if index else 0
+        stats["reranked_vectors"] = len(index[0]) if index else 0
+        return index, stats
+
+    def recall(self, query, limit=5, facets=None, strategy="best", adaptive=False,
+               search_backend="exact", candidate_limit=64, search_stats=None, *, primary_only=False):
+        query = required_text(query, "Query")
+        if not 1 <= limit <= 10:
+            raise ValueError("Limit must be between 1 and 10.")
+        if strategy not in {"best", "overall", "combined", "fusion", "shortlist"}:
+            raise ValueError("Strategy must be 'best', 'overall', 'combined', 'fusion', or 'shortlist'.")
+        if search_backend not in {"exact", "hnsw", "lsh"}:
+            raise ValueError("Search backend must be 'exact', 'hnsw', or 'lsh'.")
+        if not 10 <= candidate_limit <= 256:
+            raise ValueError("Candidate limit must be between 10 and 256 vectors per cue.")
+        facets = list(dict.fromkeys(required_text(facet, "Facet") for facet in (facets or [])))
+        if facets and (not 2 <= len(facets) <= 4 or strategy == "overall"):
+            raise ValueError("Use two to four distinct facets with a strategy other than 'overall'.")
+
+        with closing(self.connect()) as connection:
+            if connection.execute("SELECT 1 FROM cues LIMIT 1").fetchone() is None:
+                return []
+
+        queries = [f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}" for text in [query, *facets]]
+        vectors = np.asarray([unit_vector(vector) for vector in embed(queries)], dtype="<f4")
+        with closing(self.connect()) as connection:
+            if search_backend == "exact":
+                connection.execute("BEGIN")
+                index = self._search_matrix(connection, primary_only)
+                if index is None:
+                    return []
+                stats = {"path": "exact", "candidate_memories": len(index[1]), "reranked_vectors": len(index[0])}
+            else:
+                index, stats = self._candidate_matrix(connection, search_backend, vectors, query,
+                                                      strategy, adaptive, candidate_limit)
+        if search_stats is not None:
+            search_stats.update(stats)
+        if index is None:
+            return []
+        cue_ids, starts, matrix, aliases = index
+        alias_keys = sorted(aliases.find(query)) if strategy != "overall" else []
+        if primary_only:
+            # Alias vectors participate only for a literal nickname match.
+            scores = np.zeros((len(matrix), len(vectors)), dtype=np.float32)
+            primary_vectors = matrix if len(starts) == len(matrix) else matrix[starts]
+            scores[starts] = primary_vectors @ vectors.T
+            if alias_keys:
+                scores[alias_keys, 0] = matrix[alias_keys] @ vectors[0]
+            maxima = scores[starts]
+        else:
+            scores = matrix @ vectors.T
+            maxima = np.maximum.reduceat(scores, starts, axis=0)
+        whole = scores[starts, 0]
+        strongest = maxima[:, 0]
+        ranking = whole if strategy == "overall" else strongest
+        if facets:
+            supports = maxima[:, 1:]
+            if strategy == "combined":
+                coverage = (supports >= FACET_CLOSE).mean(axis=1)
+                ranking = 0.25 * whole + 0.30 * strongest + 0.30 * supports.mean(axis=1) + 0.15 * coverage
+            elif strategy == "fusion":
+                coverage = (supports >= FACET_CLOSE).mean(axis=1)
+                support = 0.65 * supports.mean(axis=1) + 0.35 * supports.min(axis=1)
+                ranking = (reciprocal_ranks(whole) + reciprocal_ranks(strongest) + reciprocal_ranks(support)) / 3
+                ranking = 0.995 * ranking + 0.005 * coverage
+            else:
+                # Limit how much one strong cue can carry weak matches.
+                ranking = 0.40 * strongest + 0.40 * supports.mean(axis=1) + 0.20 * supports.min(axis=1)
+        elif strategy == "combined":
+            ranking = 0.45 * whole + 0.55 * strongest
+        elif strategy == "fusion":
+            ranking = (reciprocal_ranks(whole) + reciprocal_ranks(strongest)) / 2
+
+        exact = {}
+        for key in alias_keys:
+            group = int(np.searchsorted(starts, key, side="right")) - 1
+            if group not in exact or scores[key, 0] > scores[exact[group], 0]:
+                exact[group] = key
+        priority = np.zeros(len(starts), dtype=np.int8)
+        priority[list(exact)] = -1
+        order = np.lexsort((-ranking, priority))
+        preferred = order[0]
+        if strategy == "shortlist":
+            if exact:
+                order = order[priority[order] == -1][:limit]
+            else:
+                fallback = np.argsort(-strongest, kind="stable")[:2]
+                order = list(dict.fromkeys([preferred, *fallback]))[:limit]
+        elif adaptive:
+            order = order[:limit]
+            if exact:
+                order = order[priority[order] == -1]
+            else:
+                near_top = np.count_nonzero(ranking[order] >= ranking[order[0]] - ADAPTIVE_SCORE_GAP)
+                order = order[:max(3, near_top)]
+
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN")
+            has_corrections = connection.execute(
+                "SELECT 1 FROM memory_links WHERE relation = 'supersedes' LIMIT 1"
+            ).fetchone() is not None
+
+            def fetch(index):
+                return connection.execute(
+                    """SELECT c.memory_id, c.section_id, c.cue_text, c.source,
+                              m.title, m.description, s.label, s.body
+                       FROM cues AS c JOIN memories AS m ON m.id = c.memory_id
+                       LEFT JOIN sections AS s ON s.id = c.section_id WHERE c.id = ?""",
+                    (cue_ids[index],),
+                ).fetchone()
+
+            matches = []
+            seen_memories = set()
+            for group in order:
+                start = starts[group]
+                end = starts[group + 1] if group + 1 < len(starts) else len(cue_ids)
+                # On a tie, favor the later key, normally a section or its independently added cue.
+                best = start if primary_only else end - 1 - int(np.argmax(scores[start:end, 0][::-1]))
+                row = fetch(start if strategy == "overall" else exact.get(group, best))
+                ref = (row["memory_id"], row["section_id"])
+                resolved = graph.current(connection, ref) if has_corrections else ref
+                if resolved[0] in seen_memories:
+                    continue
+                seen_memories.add(resolved[0])
+                match = {
+                    "memory_id": row["memory_id"], "title": row["title"], "score": round(float(ranking[group]), 4),
+                    "matched_cue": row["cue_text"] if row["section_id"] is not None or row["source"] else row["title"],
+                    "section_id": row["section_id"],
+                    "matched_by": "saved_nickname" if row["source"] is not None else "semantic_similarity",
+                }
+                if row["section_id"] is not None:
+                    match.update(section=row["label"], text=row["body"])
+                if row["source"] is not None:
+                    match["cue_source"] = row["source"]
+                if row["description"] is not None:
+                    match["description"] = row["description"]
+                if resolved != ref:
+                    match.pop("section", None)
+                    match.pop("text", None)
+                    match.pop("description", None)
+                    replacement = graph.describe(connection, resolved)
+                    replacement.pop("body", None)
+                    match.update(replacement, resolved_from=graph.ref_dict(ref))
+                    if row["source"] is None:
+                        match["matched_cue"] = replacement.get("section", replacement["title"])
+                if group in exact:
+                    match["exact_nickname"] = True
+                elif strategy == "shortlist":
+                    match["selection"] = "facet_leader" if facets and group == preferred else "strongest_key"
+                if strategy in {"combined", "fusion"}:
+                    match["ranking_signals"] = {
+                        "whole_cosine": round(float(whole[group]), 4),
+                        "whole_euclidean_distance": round(math.sqrt(max(0.0, 2 - 2 * float(whole[group]))), 4),
+                        "strongest_key_cosine": round(float(strongest[group]), 4),
+                        "close_facets": int(np.count_nonzero(supports[group] >= FACET_CLOSE)) if facets else 0,
+                        "total_facets": len(facets),
+                    }
+                if facets:
+                    match["overall_score"] = round(float(scores[start, 0]), 4)
+                    match["facet_matches"] = []
+                    for column, facet in enumerate(facets, start=1):
+                        key = start if primary_only else start + int(np.argmax(scores[start:end, column]))
+                        evidence = fetch(key)
+                        evidence_ref = (evidence["memory_id"], evidence["section_id"])
+                        current_ref = graph.current(connection, evidence_ref) if has_corrections else evidence_ref
+                        section = evidence["label"]
+                        excerpt = evidence["cue_text"] if evidence_ref[1] is not None else evidence["description"] or evidence["title"]
+                        if current_ref != evidence_ref:
+                            current_evidence = graph.describe(connection, current_ref)
+                            section = current_evidence.get("section")
+                            excerpt = current_evidence.get("text", current_evidence["title"])
+                        match["facet_matches"].append({
+                            "facet": facet, "score": round(float(scores[key, column]), 4),
+                            "section": section, "evidence": excerpt[:160],
+                        })
+                matches.append(match)
+                if len(matches) == limit:
+                    break
+            return matches
