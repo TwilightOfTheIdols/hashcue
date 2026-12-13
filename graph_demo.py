@@ -23,9 +23,17 @@ PROJECTS = (
 
 
 async def save(session, title, sections):
-    result = await memory_call(session, "remember", {
-        "title": title, "sections": sections, "save_if_similar": True,
-    })
+    data = {"title": title, "sections": sections}
+    result = await memory_call(session, "remember", data)
+    if result["status"] == "possible_duplicate":
+        reviewed = await memory_call(session, "read_memory", {
+            "memory_id": result["similar_memories"][0]["memory_id"],
+        })
+        assert reviewed["title"] != title or {s["label"]: s.get("body") for s in reviewed.get("sections", [])} != sections
+        result = await memory_call(session, "remember", {
+            **data, "save_if_similar": True, "distinct_from_memory_id": reviewed["memory_id"],
+            "distinction": f"Separate test fixture: {title}, not {reviewed['title']}.",
+        })
     assert result["status"] == "saved", result
     return result
 

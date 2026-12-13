@@ -67,7 +67,10 @@ async def check_duplicates(db):
             **sections, SECTION: "The Eiffel Tower summit tickets are for 9:00 a.m. on August 12.",
         }}
         review = await memory_call(session, "remember", other_trip)
-        separate = await memory_call(session, "remember", {**other_trip, "save_if_similar": True})
+        separate = await memory_call(session, "remember", {
+            **other_trip, "save_if_similar": True, "distinct_from_memory_id": memory_id,
+            "distinction": "A separate reservation for August 12, not May 18.",
+        })
         results = await memory_call(session, "recall", {"query": "Paris trip itinerary"})
         if (review["status"] != "possible_duplicate" or separate["status"] != "saved"
                 or {hit["memory_id"] for hit in results["matches"]} != {memory_id, separate["memory_id"]}

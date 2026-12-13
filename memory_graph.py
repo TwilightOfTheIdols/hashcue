@@ -65,7 +65,35 @@ def successor(connection, ref):
     ).fetchone()
 
 
+def section_origin(connection, ref: Ref) -> Ref:
+    """A section edit lives in its own one-section memory. Recover its original slot."""
+    seen = set()
+    while ref not in seen:
+        seen.add(ref)
+        row = connection.execute(
+            """SELECT target_memory_id, target_section_id FROM memory_links
+               WHERE relation = 'supersedes' AND source_memory_id = ?
+                 AND source_section_id IS NOT NULL AND (? IS NULL OR source_section_id = ?)""",
+            (ref[0], ref[1], ref[1]),
+        ).fetchone()
+        if row is None:
+            return ref
+        ref = tuple(row)
+    raise ValueError("A correction cycle exists in the database.")
+
+
 def current(connection, ref: Ref) -> Ref:
+    # A nickname or link may point directly at a later section revision, even
+    # in a database created before whole-record redirects were handled here.
+    origin = section_origin(connection, ref)
+    if origin != ref:
+        parent_edit = successor(connection, (origin[0], None))
+        if parent_edit is not None:
+            ref = endpoint(parent_edit, "source")
+        elif ref[1] is None:
+            # A primary cue on a section revision must follow later edits too.
+            latest = current(connection, origin)
+            return (latest[0], None)
     seen = set()
     while ref not in seen:
         seen.add(ref)
@@ -79,20 +107,29 @@ def current(connection, ref: Ref) -> Ref:
     raise ValueError("A correction cycle exists in the database.")
 
 
+def reaches(connection, start, goal):
+    """Follow the same inherited, current containment links that readers see."""
+    pending = [current(connection, start)]
+    goal = current(connection, goal)
+    seen = set()
+    while pending:
+        ref = pending.pop()
+        if ref == goal:
+            return True
+        if ref in seen:
+            continue
+        seen.add(ref)
+        for edge, direction, neighbor in neighbors(connection, ref, expandable=True):
+            if direction == "outgoing" and edge["relation"] == "part_of":
+                pending.append(neighbor)
+    return False
+
+
 def add(connection, source, relation, target, evidence):
     if source == target:
         raise ValueError("A link must connect different records or sections.")
-    if relation == "part_of":
-        cycle = connection.execute(
-            """WITH RECURSIVE ancestors(memory_id, section_id) AS (
-                   SELECT ?, ? UNION
-                   SELECT l.target_memory_id, l.target_section_id FROM memory_links AS l
-                   JOIN ancestors AS a ON l.source_memory_id = a.memory_id AND l.source_section_id IS a.section_id
-                   WHERE l.relation = 'part_of'
-               ) SELECT 1 FROM ancestors WHERE memory_id = ? AND section_id IS ?""", (*target, *source),
-        ).fetchone()
-        if cycle:
-            raise ValueError("This part_of link would create a containment cycle.")
+    if relation == "part_of" and reaches(connection, target, source):
+        raise ValueError("This part_of link would create a containment cycle.")
 
     params = (*source, *target, relation)
     added = connection.execute(
@@ -106,6 +143,13 @@ def add(connection, source, relation, target, evidence):
     ).fetchone()
     if row is None:
         raise ValueError("That record already has a different correction.")
+    if added and relation == "supersedes" and source[1] is None:
+        # Whole replacements merge old section endpoints. Reject a merge that
+        # would turn an existing path into a cycle before the transaction commits.
+        for edge, direction, neighbor in neighbors(connection, source, expandable=True):
+            if (edge["relation"] == "part_of" and direction == "outgoing"
+                    and reaches(connection, neighbor, source)):
+                raise ValueError("This correction would create a containment cycle.")
     return {**dict(row), "added": added}
 
 
@@ -139,6 +183,16 @@ def origins(connection, ref, historical):
                ORDER BY id""", (candidate[0], candidate[1], candidate[1]),
         )
         pending.extend(tuple(row) for row in previous)
+        # After a whole replacement, inherit links attached to intermediate
+        # section revisions, including revisions with their own memory IDs.
+        if latest[1] is None and candidate[0] != latest[0]:
+            revisions = connection.execute(
+                """SELECT source_memory_id, source_section_id FROM memory_links
+                   WHERE relation = 'supersedes' AND target_memory_id = ?
+                     AND target_section_id IS NOT NULL AND (? IS NULL OR target_section_id = ?)""",
+                (candidate[0], candidate[1], candidate[1]),
+            )
+            pending.extend(tuple(row) for row in revisions)
 
 
 def neighbors(connection, ref, historical=False, expandable=False):

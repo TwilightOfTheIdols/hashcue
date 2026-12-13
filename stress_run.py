@@ -14,6 +14,7 @@ import unicodedata
 
 import numpy as np
 
+from benchmark_evidence import evidence_trace
 from memory_chat import SYSTEM, chat_turn, memory_call, ollama_tools
 from memory_db import MemoryStore, unit_vector
 from ollama_local import CHAT_MODEL, embed, post_ollama
@@ -218,15 +219,13 @@ async def benchmark_models(sizes, targets, models, url, selected_cases, report):
                 except RuntimeError as error:
                     answer, calls = str(error), []
                 elapsed = round(time.perf_counter() - started, 2)
-                exposed = set()
-                for tool, _, result in calls:
-                    if tool == "recall":
-                        exposed.update(match["memory_id"] for match in result.get("matches", []))
-                    elif tool == "read_memory" and "memory_id" in result:
-                        exposed.add(result["memory_id"])
-                grounded = gold.issubset(exposed) and any(tool == "recall" for tool, _, _ in calls)
-                outcomes.append({"case": name, "gold": sorted(gold), "seen": sorted(exposed),
-                                 "correct": answer_matches(name, answer, expressions, kind) and grounded,
+                trace = evidence_trace(calls)
+                evidence = {targets["seattle"]} if name == "ferry" else gold
+                grounded = trace["recalled"] and evidence.issubset(trace["read_ids"])
+                matches_answer = answer_matches(name, answer, expressions, kind)
+                exposed = set(trace["candidates"]) | set(trace["read_ids"]) | set(trace["historical_ids"])
+                outcomes.append({"case": name, "gold": sorted(gold), "seen": sorted(exposed), **trace,
+                                 "correct": matches_answer and grounded, "answer_matches": matches_answer,
                                  "grounded": grounded, "seconds": elapsed, "answer": answer, "calls": calls})
                 print(f"  {name}: {'pass' if outcomes[-1]['correct'] else 'fail'} ({elapsed:.2f}s) {answer[:165]}", flush=True)
                 if not calls and answer.startswith("Cannot reach Ollama"):

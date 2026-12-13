@@ -8,8 +8,9 @@ import sqlite3
 import numpy as np
 
 import memory_graph as graph
+from memory_safety import identifiers
 from ollama_local import EMBEDDING_MODEL, embed
-from vector_index import AliasLookup, CandidateSearch
+from vector_index import AliasLookup, CandidateSearch, DuplicateIndex
 
 
 DEFAULT_DB = Path(__file__).resolve().parent / "memory.sqlite3"
@@ -63,10 +64,6 @@ def unit_vector(vector):
     if not length or not math.isfinite(length):
         raise ValueError("The embedding model returned an invalid vector.")
     return [value / length for value in vector]
-
-
-def cosine(left, right):
-    return math.fsum(a * b for a, b in zip(left, right, strict=True))
 
 
 def encode_vector(vector):
@@ -141,6 +138,8 @@ class MemoryStore:
     def __init__(self, path=DEFAULT_DB):
         self.path = Path(path)
         self._search_cache = {}
+        self._identifier_cache = None
+        self._duplicates = DuplicateIndex()
         self._candidate_search = CandidateSearch(decode_vector)
         with closing(self.connect()) as connection, connection:
             connection.executescript(SCHEMA + graph.SCHEMA)
@@ -165,43 +164,45 @@ class MemoryStore:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
-    def remember(self, title, sections=None, save_if_similar=False, *, description=None, body=None):
+    def remember(self, title, sections=None, save_if_similar=False, *, description=None, body=None,
+                 require_distinction=False, distinct_from_memory_id=None, distinction=None):
         title, cleaned, description, body, texts = prepare_record(title, sections, description, body)
         vectors = [unit_vector(vector) for vector in embed(texts)]
 
         with closing(self.connect()) as connection, connection:
             # Serialize the duplicate check with insertion so retries cannot race each other.
             connection.execute("BEGIN IMMEDIATE")
-            previous = connection.execute(
-                """SELECT m.id AS memory_id, m.title, m.body, c.vector FROM memories AS m
-                   JOIN cues AS c ON c.memory_id = m.id WHERE c.section_id IS NULL AND c.source IS NULL
-                   ORDER BY m.id"""
-            ).fetchall()
-            ranked = sorted(
-                ((cosine(vectors[0], decode_vector(row["vector"])), row) for row in previous),
-                key=lambda pair: pair[0], reverse=True,
-            )
+            self._duplicates.refresh(connection, decode_vector)
+            ranked = self._duplicates.nearest(vectors[0])
             similar = [
-                {"memory_id": row["memory_id"], "title": row["title"], "score": round(score, 4)}
-                for score, row in ranked[:3]
+                {"memory_id": mid, "title": name, "score": round(score, 4)}
+                for score, mid, name in ranked
             ]
 
             proposed_sections = normalized_sections(cleaned)
+            normalized_title = self._duplicates.title_key(title)
             memory_id = None
-            for row in previous:
-                if row["body"] != body or " ".join(row["title"].casefold().split()) != " ".join(title.casefold().split()):
+            for candidate in self._duplicates.by_title.get(normalized_title, ()):
+                if connection.execute("SELECT body FROM memories WHERE id = ?", (candidate,)).fetchone()[0] != body:
                     continue
                 existing_sections = connection.execute(
-                    "SELECT label, body FROM sections WHERE memory_id = ?", (row["memory_id"],)
+                    "SELECT label, body FROM sections WHERE memory_id = ?", (candidate,)
                 )
                 if normalized_sections(existing_sections) == proposed_sections:
-                    memory_id = row["memory_id"]
+                    memory_id = candidate
                     break
 
             status = "already_saved"
             if memory_id is None:
-                if ranked and ranked[0][0] >= DUPLICATE_COSINE and not save_if_similar:
-                    return {"status": "possible_duplicate", "similar_memories": similar}
+                if ranked and ranked[0][0] >= DUPLICATE_COSINE:
+                    if not save_if_similar:
+                        return {"status": "possible_duplicate", "similar_memories": similar}
+                    if require_distinction:
+                        closest = graph.current(connection, (ranked[0][1], None))[0]
+                        if distinct_from_memory_id != closest or not (distinction or "").strip():
+                            return {"status": "possible_duplicate", "similar_memories": similar,
+                                    "override_requires": {"distinct_from_memory_id": closest,
+                                                          "distinction": "State the factual difference after reading this record."}}
                 status = "saved"
                 memory_id, _ = insert_record(connection, title, cleaned, description, body, texts, vectors)
         return {"status": status, **self.read(memory_id), "similar_memories": similar}
@@ -246,15 +247,16 @@ class MemoryStore:
                 if any("body" not in item for item in inherited["sections"]):
                     raise ValueError("Pass sections explicitly because a section was replaced by a whole memory.")
                 sections = {item["label"]: item["body"] for item in inherited["sections"]}
+                if len(sections) != len(inherited["sections"]):
+                    raise ValueError("Duplicate section labels. Pass all sections explicitly with unique labels.")
             primary = connection.execute(
                 "SELECT cue_text, vector FROM cues WHERE memory_id = ? AND section_id IS NULL AND source IS NULL",
                 (previous[0],),
             ).fetchone()
-        if previous[1] is None:
-            if original.get("body") is not None and body is None:
-                raise ValueError("Include the complete Markdown body in a whole-memory correction. Update its facts and the description together.")
-            if description is None:
-                description = original.get("description")
+        if previous[1] is None and original.get("body") is not None and body is None:
+            raise ValueError("Include the complete Markdown body in a whole-memory correction. Update its facts and the description together.")
+        # An old description may contain the fact being corrected. If omitted,
+        # prepare_record indexes the new content directly.
         title, cleaned, description, body, texts = prepare_record(title, sections, description, body)
         if primary and primary["cue_text"] == texts[0]:
             vectors = [decode_vector(primary["vector"])]
@@ -279,6 +281,15 @@ class MemoryStore:
                         **self._read_at(connection, previous, historical=False)}
             if graph.current(connection, previous) != previous:
                 raise ValueError("This record has been replaced. Read the current version before editing.")
+            if previous[1] is not None:
+                # Resolve siblings under the write lock, including earlier edits
+                # that now live under a different memory ID.
+                parent, slot = graph.section_origin(connection, previous)
+                siblings = self._read_at(connection, (parent, None), historical=False)["sections"]
+                for sibling in siblings:
+                    original_slot = sibling.get("resolved_from", sibling)["section_id"]
+                    if original_slot != slot and sibling["label"].casefold() == cleaned[0][0].casefold():
+                        raise ValueError("Use unique section labels. Another section already has that label.")
             if carry_sections and self._read_at(connection, previous, historical=False)["sections"] != inherited["sections"]:
                 raise ValueError("A section changed during this edit. Read the current memory and retry.")
             memory_id, section_ids = insert_record(connection, title, cleaned, description, body, texts, vectors)
@@ -402,6 +413,35 @@ class MemoryStore:
                 append(seed, edge, direction, neighbor, plan)
         return results
 
+    def _identifier_candidates(self, connection, anchors):
+        """Prioritize exact IDs before truncation. Current records are verified separately."""
+        wanted = [anchor for anchor in anchors if anchor in identifiers(anchor)]
+        if not wanted:
+            return set()
+        # Records and sections are immutable. Corrections append a new record.
+        version = connection.execute("SELECT max(id) FROM memories").fetchone()[0]
+        cache = self._identifier_cache
+        if cache is None or cache[0] != version:
+            lookup = {}
+            rows = connection.execute(
+                """SELECT c.id, m.title, m.description, m.body FROM cues c
+                   JOIN memories m ON m.id = c.memory_id
+                   WHERE c.section_id IS NULL AND c.source IS NULL
+                   UNION ALL
+                   SELECT c.id, s.label, NULL, s.body FROM cues c
+                   JOIN sections s ON s.memory_id = c.memory_id
+                   WHERE c.section_id IS NULL AND c.source IS NULL"""
+            )
+            for cue_id, *fields in rows:
+                for field in fields:
+                    if field:
+                        for token in identifiers(field):
+                            lookup.setdefault(token, set()).add(cue_id)
+            self._identifier_cache = (version, lookup)
+        else:
+            lookup = cache[1]
+        return set.intersection(*(lookup.get(token, set()) for token in wanted))
+
     def _search_matrix(self, connection, primary_only=False):
         # The memory API only appends cues. A new cue ID invalidates the snapshot.
         version = connection.execute("SELECT max(id) FROM cues").fetchone()[0]
@@ -443,7 +483,8 @@ class MemoryStore:
         return index, stats
 
     def recall(self, query, limit=5, facets=None, strategy="best", adaptive=False,
-               search_backend="exact", candidate_limit=64, search_stats=None, *, primary_only=False):
+               search_backend="exact", candidate_limit=64, search_stats=None, *, primary_only=False,
+               anchors=()):
         query = required_text(query, "Query")
         if not 1 <= limit <= 10:
             raise ValueError("Limit must be between 1 and 10.")
@@ -463,12 +504,15 @@ class MemoryStore:
 
         queries = [f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}" for text in [query, *facets]]
         vectors = np.asarray([unit_vector(vector) for vector in embed(queries)], dtype="<f4")
+        literal_hits = set()
         with closing(self.connect()) as connection:
             if search_backend == "exact":
                 connection.execute("BEGIN")
                 index = self._search_matrix(connection, primary_only)
                 if index is None:
                     return []
+                if anchors:
+                    literal_hits = self._identifier_candidates(connection, anchors)
                 stats = {"path": "exact", "candidate_memories": len(index[1]), "reranked_vectors": len(index[0])}
             else:
                 index, stats = self._candidate_matrix(connection, search_backend, vectors, query,
@@ -518,6 +562,8 @@ class MemoryStore:
                 exact[group] = key
         priority = np.zeros(len(starts), dtype=np.int8)
         priority[list(exact)] = -1
+        if literal_hits:
+            priority[np.isin(np.asarray(cue_ids)[starts], list(literal_hits))] -= 2
         order = np.lexsort((-ranking, priority))
         preferred = order[0]
         if strategy == "shortlist":

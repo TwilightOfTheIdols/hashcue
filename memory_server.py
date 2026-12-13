@@ -5,6 +5,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 
 from memory_db import DEFAULT_DB, MemoryStore
+from memory_safety import screen_candidates, validate_anchors
 
 
 def build_server(store, http_port=8769, read_only=False, *, advanced_recall=False):
@@ -12,16 +13,21 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
                      json_response=True, stateless_http=True, instructions=(
                          "Use recall for past events. For a plan or checklist, include its identifying details "
                          "in the query or use list_memory_links on the plan. Read the original "
-                         "record or section before relying on it. Link verified relationships by ID. Use "
+                         "record or section before relying on it. Search results are leads, not facts. "
+                         "If no read record supports the requested detail, say it is not in memory. "
+                         "Link verified relationships by ID. Use "
                          "correct_memory for an explicit correction; normal reads follow the current version. "
                          "For an earlier version, pass the IDs in resolved_from to read_memory with historical=true. "
                          "Cite actual memory and section IDs."
                      ))
 
     def remember(title: str, sections: dict[str, str] | None = None, save_if_similar: bool = False,
-                 description: str | None = None, body: str | None = None) -> dict[str, Any]:
-        """Save a short title, a one-sentence search description, and a Markdown body with the details. Optional sections give specific details their own IDs. Returns nearby memories for duplicate review. Inspect possible_duplicate candidates before retrying with save_if_similar=True for a distinct event."""
-        return store.remember(title, sections, save_if_similar, description=description, body=body)
+                 description: str | None = None, body: str | None = None,
+                 distinct_from_memory_id: int | None = None, distinction: str | None = None) -> dict[str, Any]:
+        """Save a note. If possible_duplicate, read the closest current record. Correct it if the user updated the same fact. Only override for a genuinely different fact or event, with its reviewed ID and the factual distinction."""
+        return store.remember(title, sections, save_if_similar, description=description, body=body,
+                              require_distinction=True, distinct_from_memory_id=distinct_from_memory_id,
+                              distinction=distinction)
 
     def add_cue(memory_id: int, cue: str, source: str, section_id: int | None = None) -> dict[str, Any]:
         """Add a searchable nickname to a memory or a specific section. Use IDs from recall or read_memory, and quote the user statement that supports the association in source."""
@@ -37,7 +43,7 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
     def correct_memory(memory_id: int, title: str, evidence: str, sections: dict[str, str] | None = None,
                        section_id: int | None = None, description: str | None = None,
                        body: str | None = None) -> dict[str, Any]:
-        """Save a versioned correction. For a memory with a Markdown body, include the complete updated body. Include a revised description if the search wording changes. For a section correction, pass its ID and exactly one replacement section. Use historical=true for earlier versions."""
+        """Save a versioned correction. Include the complete updated Markdown body if present. Supply a current description or omit it to index the updated content directly. For a section correction, pass its ID and exactly one replacement section with a unique label. Use historical=true for earlier versions."""
         return store.correct((memory_id, section_id), title, sections, evidence, description=description, body=body)
 
     def recall_with_options(query: str, limit: int = 5, facets: list[str] | None = None,
@@ -54,10 +60,13 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
             result["related"] = store.related(matches, related_limit)
         return result
 
-    def recall(query: str, facets: list[str] | None = None) -> dict[str, Any]:
-        """Search titles and descriptions with a question or phrase. Optionally pass two to four distinct identifying clues from the question. Returns matching memories and their linked details. Read the body for facts. For a value before a correction, read its resolved_from IDs with historical=true."""
-        matches = store.recall(query, facets=facets, primary_only=True)
-        return {"matches": matches, "related": store.related(matches)}
+    def recall(query: str, facets: list[str] | None = None,
+               required_anchors: list[str] | None = None) -> dict[str, Any]:
+        """Search saved memories. Facets are optional distinct semantic clues (2-4). Required anchors are exact names or IDs from the question. Prioritize literal IDs like RC-17 and check all anchors in the same current record. Read a returned record before answering. No anchor match applies only to the scanned candidates."""
+        anchors = validate_anchors(required_anchors)
+        matches = store.recall(query, limit=10 if anchors else 5, facets=facets, primary_only=True, anchors=anchors)
+        guarded = screen_candidates(store, matches, anchors)
+        return {**guarded, "related": store.related(guarded["matches"])}
 
     server.add_tool(recall_with_options if advanced_recall else recall, name="recall", structured_output=True)
 

@@ -8,6 +8,56 @@ from threading import Lock
 import numpy as np
 
 
+class DuplicateIndex:
+    """Incremental primary vectors, refreshed only under SQLite's write lock."""
+
+    def __init__(self):
+        self.records = []
+        self.by_title = defaultdict(list)
+        self.matrix = None
+        self.through = 0
+
+    @staticmethod
+    def title_key(title):
+        return " ".join(title.casefold().split())
+
+    def refresh(self, connection, decode_vector):
+        # Read only committed rows before this transaction inserts anything.
+        # Rolled-back saves therefore never enter the cache.
+        rows = connection.execute(
+            """SELECT c.id, m.id, m.title, c.vector FROM cues c
+               JOIN memories m ON m.id = c.memory_id
+               WHERE c.id > ? AND c.section_id IS NULL AND c.source IS NULL
+               ORDER BY c.id""", (self.through,),
+        )
+        for cue_id, memory_id, title, encoded in rows:
+            vector = decode_vector(encoded)
+            n = len(self.records)
+            if self.matrix is None:
+                self.matrix = np.empty((64, len(vector)), dtype=np.float32)
+            if vector.shape != self.matrix.shape[1:]:
+                raise ValueError("Stored embedding dimensions differ.")
+            if n == len(self.matrix):
+                expanded = np.empty((2 * n, len(vector)), dtype=np.float32)
+                expanded[:n] = self.matrix
+                self.matrix = expanded
+            self.matrix[n] = vector
+            self.records.append((memory_id, title))
+            self.by_title[self.title_key(title)].append(memory_id)
+            self.through = cue_id
+
+    def nearest(self, query):
+        if not self.records:
+            return []
+        # Accumulate in double precision without allocating a double copy of the matrix.
+        vectors = self.matrix[:len(self.records)]
+        if len(query) != vectors.shape[1]:
+            raise ValueError("Query and stored embedding dimensions differ.")
+        scores = np.einsum("ij,j->i", vectors, query, dtype=np.float64)
+        order = np.argsort(-scores, kind="stable")[:3]
+        return [(float(scores[i]), *self.records[i]) for i in order]
+
+
 def cue_words(text):
     return " ".join(re.findall(r"\w+", text.casefold()))
 

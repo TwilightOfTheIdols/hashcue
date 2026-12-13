@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from benchmark_evidence import evidence_trace
 from holdout_data import HOLDOUT_DB
 from memory_chat import SYSTEM, chat_turn, memory_call, ollama_tools
 from memory_db import DEFAULT_DB, MemoryStore, insert_record, prepare_record, unit_vector
@@ -160,7 +161,8 @@ async def run(path, retrieval_only, report_path, answer_cases, descriptions):
         create_connected_server_and_client_session(build_server(store, read_only=True, advanced_recall=True)) as diagnostics,
     ):
         schema = next(tool.inputSchema for tool in (await session.list_tools()).tools if tool.name == "recall")
-        assert set(schema["properties"]) == {"query", "facets"} and schema["required"] == ["query"], schema
+        assert set(schema["properties"]) == {"query", "facets", "required_anchors"}, schema
+        assert schema["required"] == ["query"], schema
         past = await memory_call(session, "read_memory", {"memory_id": ids["pickup"], "section_id": old_section, "historical": True})
         assert "13:40" in past["text"], past
         current = await memory_call(session, "read_memory", {"memory_id": ids["pickup"], "section_id": old_section})
@@ -201,20 +203,22 @@ async def run(path, retrieval_only, report_path, answer_cases, descriptions):
                     continue
                 try:
                     text, calls = await chat_turn(session, tools, [{"role": "system", "content": SYSTEM}], question, CHAT_MODEL, timeout=45)
-                    seen, read_original = set(), False
-                    for tool, arguments, result in calls:
-                        if tool == "recall":
-                            seen.update(item["memory_id"] for item in result.get("matches", []) + result.get("related", []))
-                        elif tool == "read_memory" and "memory_id" in result:
-                            seen.add(result["memory_id"])
-                            if arguments.get("historical") and result["memory_id"] == ids["pickup"]:
-                                read_original = True
-                    supported = read_original if name == "late_cue_history" else {ids[key] for key in keys}.issubset(seen)
-                    passed = supported and answer_score(text, required, forbidden) and any(tool == "recall" for tool, _, _ in calls)
                 except RuntimeError as error:
-                    text, calls, passed, supported = str(error), [], False, False
+                    text, calls = str(error), []
+                trace = evidence_trace(calls)
+                if name == "late_cue_history":
+                    expected_reads = [ids["pickup"]]
+                    supported = ids["pickup"] in trace["historical_ids"]
+                else:
+                    # The missing booking reference still requires reading Sunday's pending status.
+                    evidence_keys = ["sunday"] if name == "no_confirmed_ref" else keys
+                    expected_reads = [ids[key] for key in evidence_keys]
+                    supported = set(expected_reads).issubset(trace["read_ids"])
+                matches_answer = answer_score(text, required, forbidden)
+                passed = supported and matches_answer and trace["recalled"]
                 report["answers"].append({"case": name, "answer": text, "passed": passed,
-                                          "expected_memories": [ids[key] for key in keys], "supported": supported, "calls": calls})
+                                          **trace, "answer_matches": matches_answer,
+                                          "expected_memories": expected_reads, "supported": supported, "calls": calls})
                 print(f"{CHAT_MODEL} {name}: {'pass' if passed else 'review'} — {text[:200]}", flush=True)
                 report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
