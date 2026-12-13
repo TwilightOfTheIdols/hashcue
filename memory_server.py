@@ -14,12 +14,27 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
                          "Use recall for past events. For a plan or checklist, include its identifying details "
                          "in the query or use list_memory_links on the plan. Read the original "
                          "record or section before relying on it. Search results are leads, not facts. "
+                         "For a changing fact use query_facts. valid_at asks when it was true and "
+                         "known_at limits the answer to what had been recorded by then. "
                          "If no read record supports the requested detail, say it is not in memory. "
                          "Link verified relationships by ID. Use "
                          "correct_memory for an explicit correction; normal reads follow the current version. "
                          "For an earlier version, pass the IDs in resolved_from to read_memory with historical=true. "
                          "Cite actual memory and section IDs."
                      ))
+
+    def record_fact(fact_key: str, value: str, valid_from: str, evidence: str,
+                    valid_until: str | None = None, corrects_id: int | None = None) -> dict[str, Any]:
+        """Save one dated value for a stable key such as home.city. Use YYYY-MM-DD or an ISO timestamp with offset. Copy value and evidence verbatim from the user. A new change ends the preceding value. valid_until is exclusive. Use corrects_id only to replace a mistaken revision, including its dates. Recording time is automatic."""
+        return store.record_fact(fact_key, value, valid_from, evidence,
+                                 valid_until=valid_until, corrects_id=corrects_id)
+
+    @server.tool(structured_output=True)
+    def query_facts(fact_key: str | None = None, valid_at: str | None = None, known_at: str | None = None,
+                    view: Literal["point", "timeline", "history"] = "point",
+                    limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """Read a dated fact. Omit the key to list keys. valid_at selects real-world time, known_at selects knowledge time. Use YYYY-MM-DD (midnight UTC) or ISO timestamps with offsets. By default valid_at equals known_at, which defaults to now. Timeline shows effective periods. History shows original writes including mistakes. Omit valid_at for both lists."""
+        return store.query_facts(fact_key, valid_at=valid_at, known_at=known_at, view=view, limit=limit, offset=offset)
 
     def remember(title: str, sections: dict[str, str] | None = None, save_if_similar: bool = False,
                  description: str | None = None, body: str | None = None,
@@ -71,9 +86,10 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
     server.add_tool(recall_with_options if advanced_recall else recall, name="recall", structured_output=True)
 
     @server.tool(structured_output=True)
-    def read_memory(memory_id: int, section_id: int | None = None, historical: bool = False) -> dict[str, Any]:
-        """Read a memory or specific section by ID. Normal reads follow corrections and report resolved_from. Pass historical=true to read the exact stored version, including when following a derived_from link."""
-        return store.read(memory_id, section_id, historical)
+    def read_memory(memory_id: int, section_id: int | None = None, historical: bool = False,
+                    valid_at: str | None = None, known_at: str | None = None) -> dict[str, Any]:
+        """Read a memory or section. For ordinary notes use historical=true for an original version. For dated facts only, valid_at asks when it was true and known_at limits when it was known. An unknown result supplies no value."""
+        return store.read(memory_id, section_id, historical, valid_at=valid_at, known_at=known_at)
 
     @server.tool(structured_output=True)
     def list_memory_links(memory_id: int, section_id: int | None = None, historical: bool = False,
@@ -82,6 +98,7 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
         return store.links(memory_id, section_id, historical, limit)
 
     if not read_only:
+        server.add_tool(record_fact, structured_output=True)
         server.add_tool(remember, structured_output=True)
         server.add_tool(add_cue, structured_output=True)
         server.add_tool(link_memory, structured_output=True)
@@ -93,7 +110,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the local memory server over MCP stdio.")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--http-port", type=int, help="Serve Streamable HTTP on loopback instead of stdio.")
-    parser.add_argument("--read-only", action="store_true", help="Expose only recall, read_memory, and list_memory_links.")
+    parser.add_argument("--read-only", action="store_true", help="Expose only search, fact queries, reads and links.")
     parser.add_argument("--advanced-recall", action="store_true", help="Expose explicit recall controls for benchmarks and existing integrations.")
     args = parser.parse_args()
     server = build_server(MemoryStore(args.db), args.http_port or 8769, args.read_only,

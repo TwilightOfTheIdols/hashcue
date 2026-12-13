@@ -28,6 +28,7 @@ class DuplicateIndex:
             """SELECT c.id, m.id, m.title, c.vector FROM cues c
                JOIN memories m ON m.id = c.memory_id
                WHERE c.id > ? AND c.section_id IS NULL AND c.source IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM fact_series f WHERE f.memory_id = c.memory_id)
                ORDER BY c.id""", (self.through,),
         )
         for cue_id, memory_id, title, encoded in rows:

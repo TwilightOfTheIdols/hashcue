@@ -8,6 +8,7 @@ import sqlite3
 import numpy as np
 
 import memory_graph as graph
+import memory_time as temporal
 from memory_safety import identifiers
 from ollama_local import EMBEDDING_MODEL, embed
 from vector_index import AliasLookup, CandidateSearch, DuplicateIndex
@@ -142,7 +143,7 @@ class MemoryStore:
         self._duplicates = DuplicateIndex()
         self._candidate_search = CandidateSearch(decode_vector)
         with closing(self.connect()) as connection, connection:
-            connection.executescript(SCHEMA + graph.SCHEMA)
+            connection.executescript(SCHEMA + graph.SCHEMA + temporal.SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(memories)")}
             for column in ("description", "body"):
@@ -163,6 +164,39 @@ class MemoryStore:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    def record_fact(self, fact_key, value, valid_from, evidence, *, valid_until=None, corrects_id=None):
+        """Index the stable subject once. Changing values live only in the revision log."""
+        key = temporal.key_for(fact_key)
+        value = required_text(value, "Value")
+        evidence = required_text(evidence, "Evidence")
+        start, end = temporal.interval(valid_from, valid_until)
+        title = " ".join(key.replace(".", " ").replace("_", " ").split())
+
+        def lookup(db):
+            return db.execute("SELECT memory_id FROM fact_series WHERE fact_key = ?", (key,)).fetchone()
+
+        with closing(self.connect()) as db:
+            existing = lookup(db)
+        if existing is None:
+            if corrects_id is not None:
+                raise ValueError("corrects_id must identify a revision of this fact_key.")
+            vector = unit_vector(embed([title])[0])
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            # A concurrent writer may have created this series during embedding.
+            series = existing or lookup(db)
+            if series:
+                memory_id = series[0]
+            else:
+                memory_id, _ = insert_record(db, title, [], None, None, [title], [vector])
+                db.execute("INSERT INTO fact_series(memory_id, fact_key) VALUES (?, ?)", (memory_id, key))
+            return {"fact_key": key, **temporal.append(db, memory_id, value, start, end, evidence, corrects_id)}
+
+    def query_facts(self, fact_key=None, *, valid_at=None, known_at=None, view="point", limit=50, offset=0):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            return temporal.query(db, fact_key, valid_at, known_at, view, limit, offset)
 
     def remember(self, title, sections=None, save_if_similar=False, *, description=None, body=None,
                  require_distinction=False, distinct_from_memory_id=None, distinction=None):
@@ -230,6 +264,8 @@ class MemoryStore:
             connection.execute("BEGIN IMMEDIATE")
             graph.describe(connection, source)
             graph.describe(connection, target)
+            if relation == "derived_from" and temporal.series_key(connection, target[0]):
+                raise ValueError("A changing fact is a live subject. Cite a dated note or use references.")
             return graph.add(connection, source, relation, target, evidence)
 
     def correct(self, previous, title, sections, evidence, *, description=None, body=None):
@@ -239,6 +275,8 @@ class MemoryStore:
         carry_sections = previous[1] is None and sections is None
         with closing(self.connect()) as connection:
             connection.execute("BEGIN")
+            if temporal.series_key(connection, previous[0]):
+                raise ValueError("Use record_fact for changes or corrections to a dated fact.")
             original = self._read_at(connection, previous, historical=True)
             if carry_sections:
                 existing = graph.successor(connection, previous)
@@ -298,9 +336,24 @@ class MemoryStore:
             return {"status": "corrected", "correction": link,
                     **self._read_at(connection, previous, historical=False)}
 
-    def _read_at(self, connection, requested, historical):
+    def _read_at(self, connection, requested, historical, *, valid_at=None, known_at=None):
         ref = requested if historical else graph.current(connection, requested)
         result = graph.describe(connection, ref)
+        key = temporal.series_key(connection, ref[0])
+        if key:
+            if historical:
+                raise ValueError("Use query_facts with view='history' or supply valid_at and known_at.")
+            fact = temporal.query(connection, key, valid_at, known_at)
+            if known_at is not None and fact["status"] == "unknown":
+                # A later-created subject's title and key may themselves be sensitive.
+                return {"memory_id": ref[0], "status": "unknown", "valid_at": fact["valid_at"],
+                        "known_at": fact["known_at"]}
+            result.update(fact, sections=[])
+            if "value" in fact:
+                result["body"] = fact["value"]
+            return result
+        if valid_at is not None or known_at is not None:
+            raise ValueError("Only dated facts have a timeline. This is an ordinary note.")
         if ref[1] is None:
             del result["section_id"]
             result["sections"] = []
@@ -325,12 +378,12 @@ class MemoryStore:
             result["resolved_from"] = graph.ref_dict(requested)
         return result
 
-    def read(self, memory_id, section_id=None, historical=False):
+    def read(self, memory_id, section_id=None, historical=False, *, valid_at=None, known_at=None):
         ref = (memory_id, section_id)
         with closing(self.connect()) as connection:
             connection.execute("BEGIN")
             graph.describe(connection, ref)
-            return self._read_at(connection, ref, historical)
+            return self._read_at(connection, ref, historical, valid_at=valid_at, known_at=known_at)
 
     def links(self, memory_id, section_id=None, historical=False, limit=20):
         if not 1 <= limit <= 30:
@@ -378,6 +431,8 @@ class MemoryStore:
                     return
                 seen.add(neighbor)
                 result = self._read_at(connection, neighbor, historical=False)
+                if result.get("status") == "unknown":
+                    return
                 if "sections" in result:
                     result["preview_sections"] = result.pop("sections")[:2]
                     for section in result["preview_sections"]:
@@ -589,14 +644,16 @@ class MemoryStore:
             def fetch(index):
                 return connection.execute(
                     """SELECT c.memory_id, c.section_id, c.cue_text, c.source,
-                              m.title, m.description, s.label, s.body
+                              m.title, m.description, s.label, s.body, f.fact_key
                        FROM cues AS c JOIN memories AS m ON m.id = c.memory_id
+                       LEFT JOIN fact_series AS f ON f.memory_id = c.memory_id
                        LEFT JOIN sections AS s ON s.id = c.section_id WHERE c.id = ?""",
                     (cue_ids[index],),
                 ).fetchone()
 
             matches = []
             seen_memories = set()
+            now = temporal.snapshot(connection)
             for group in order:
                 start = starts[group]
                 end = starts[group + 1] if group + 1 < len(starts) else len(cue_ids)
@@ -607,6 +664,8 @@ class MemoryStore:
                 resolved = graph.current(connection, ref) if has_corrections else ref
                 if resolved[0] in seen_memories:
                     continue
+                if row["fact_key"] and temporal.at(connection, ref[0], now, now) is None:
+                    continue
                 seen_memories.add(resolved[0])
                 match = {
                     "memory_id": row["memory_id"], "title": row["title"], "score": round(float(ranking[group]), 4),
@@ -614,6 +673,8 @@ class MemoryStore:
                     "section_id": row["section_id"],
                     "matched_by": "saved_nickname" if row["source"] is not None else "semantic_similarity",
                 }
+                if row["fact_key"]:
+                    match["fact_key"] = row["fact_key"]
                 if row["section_id"] is not None:
                     match.update(section=row["label"], text=row["body"])
                 if row["source"] is not None:
