@@ -5,10 +5,16 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 
 from memory_db import DEFAULT_DB, MemoryStore
+from memory_people import PEOPLE_GUIDE
 from memory_safety import screen_candidates, validate_anchors
 
 
-def build_server(store, http_port=8769, read_only=False, *, advanced_recall=False):
+def build_server(store, http_port=8769, read_only=False, *, advanced_recall=False, people=False, people_only=False):
+    if people_only:
+        server = FastMCP("HashCue people", host="127.0.0.1", port=http_port, json_response=True,
+                         stateless_http=True, instructions=PEOPLE_GUIDE)
+        register_people(server, store, read_only)
+        return server
     server = FastMCP("Local associative memory", host="127.0.0.1", port=http_port,
                      json_response=True, stateless_http=True, instructions=(
                          "Use recall for past events. For a plan or checklist, include its identifying details "
@@ -103,7 +109,34 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
         server.add_tool(add_cue, structured_output=True)
         server.add_tool(link_memory, structured_output=True)
         server.add_tool(correct_memory, structured_output=True)
+    if people:
+        register_people(server, store, read_only)
     return server
+
+
+def register_people(server, store, read_only):
+    @server.tool(structured_output=True)
+    def lookup_person(subject: str, property_name: Literal["home.city", "employer", "job.title"],
+                      valid_at: str | None = None, known_at: str | None = None) -> dict[str, Any]:
+        """Read one person's dated property. Use a full name or a role and name such as my cousin Pat. Omit dates for current. Ask if ambiguous."""
+        return store.lookup_person(subject, property_name, valid_at=valid_at, known_at=known_at)
+
+    if not read_only:
+        @server.tool(structured_output=True)
+        def pending_observations(after_id: int = 0, limit: int = 20) -> dict[str, Any]:
+            """List unassigned observations for clarification. Continue after the last observation_id."""
+            return store.pending_observations(after_id, limit)
+
+        @server.tool(structured_output=True)
+        def record_observation(subject: str, property_name: Literal["home.city", "employer", "job.title"],
+                               value: str, valid_from: str, evidence: str) -> dict[str, Any]:
+            """Record a dated change. Copy the subject including role, value and evidence from the user verbatim. Use YYYY-MM-DD. Full names can create people. Ambiguity stays pending without changing facts."""
+            return store.record_observation(subject, property_name, value, valid_from, evidence)
+
+        @server.tool(structured_output=True)
+        def resolve_observation(observation_id: int, subject: str, clarification: str) -> dict[str, Any]:
+            """Only after explicit user clarification, apply a pending observation to a known person. Quote the full name and the user clarification."""
+            return store.resolve_observation(observation_id, subject, clarification)
 
 
 if __name__ == "__main__":
@@ -111,8 +144,10 @@ if __name__ == "__main__":
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--http-port", type=int, help="Serve Streamable HTTP on loopback instead of stdio.")
     parser.add_argument("--read-only", action="store_true", help="Expose only search, fact queries, reads and links.")
+    parser.add_argument("--people", action="store_true", help="Enable experimental person observation and lookup tools.")
+    parser.add_argument("--people-only", action="store_true", help="Expose only person tools, excluding generic fact writes.")
     parser.add_argument("--advanced-recall", action="store_true", help="Expose explicit recall controls for benchmarks and existing integrations.")
     args = parser.parse_args()
     server = build_server(MemoryStore(args.db), args.http_port or 8769, args.read_only,
-                          advanced_recall=args.advanced_recall)
+                          advanced_recall=args.advanced_recall, people=args.people, people_only=args.people_only)
     server.run(transport="streamable-http" if args.http_port else "stdio")

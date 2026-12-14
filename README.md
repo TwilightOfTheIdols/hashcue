@@ -79,9 +79,48 @@ A move back to Chicago is a new change. Omit `corrects_id` for that move.
   to discover historical or future keys and inspect their values. A dated
   `read_memory` also accepts `valid_at` and `known_at`. Links to subjects are
   live. Cite the specific `revision_id` when quoting a fact.
-- The schema adds two tables when the database opens. Existing notes and
+- The schema adds fact and identity tables when the database opens. Existing notes and
   their `historical=true` reads are unchanged. Ordinary notes have no inferred
   timeline. Use `remember` for those notes and `record_fact` for dated changes.
+
+## Dated facts about people (experimental)
+
+For a dedicated person-memory client, run
+
+    ./.venv/Scripts/python.exe -B memory_chat.py --people-only --db people-demo.sqlite3
+
+Try “Remember that my coworker Alex Reed moved to London on 2024-01-01.”
+Then “Remember that Alex from work moved to Oslo on 2024-04-01.”
+Type `/new` and ask “Where did Alex Reed live on 2024-03-01?”
+
+The same `--people-only` flag on `memory_server.py` exposes four MCP tools.
+With `--read-only` it exposes just `lookup_person`. Use `--people` for a
+mixed menu alongside ordinary notes and generic facts. In the
+[model benchmark](docs/identity-benchmark.md), a small model frequently
+used generic keys for other people when both write paths were available.
+
+- `record_observation` accepts a quoted subject, `property_name` (one of
+  `home.city`, `employer`, `job.title`), value, `valid_from` (YYYY-MM-DD)
+  and evidence. Include the name, relationship, value and date in one
+  sentence. The chat client binds that sentence from the user message.
+  Other clients must supply trustworthy evidence.
+- A full name can create a person. A first name with a recognized role
+  can match one existing person. A bare first name, multiple matches or
+  conflicting roles leave the observation pending. The server assigns
+  internal keys and keeps pending statements out of fact queries.
+- `pending_observations` lists open requests. After the user clarifies,
+  call `resolve_observation` with the returned `observation_id`, the
+  intended known person's full name as `subject` and the quoted
+  `clarification`. The original event date is preserved.
+- `lookup_person` accepts a subject, property name and optional `valid_at`
+  and `known_at` dates. The model can use a full name or a name and role.
+
+The prototype assumes unique normalized full names and one stable role
+per person. It uses a short English relationship vocabulary. Different
+people with identical names, changing relationships, compound statements,
+unseen aliases and misspellings can lead to missed or incorrect matches.
+Existing free-form keys stay separate. Person observations currently
+support new changes and retries only, with no correction or merge tool.
 
 ## Grounding and corrections
 

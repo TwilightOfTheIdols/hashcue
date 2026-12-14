@@ -8,6 +8,7 @@ import sqlite3
 import numpy as np
 
 import memory_graph as graph
+import memory_people as people
 import memory_time as temporal
 from memory_safety import identifiers
 from ollama_local import EMBEDDING_MODEL, embed
@@ -143,7 +144,7 @@ class MemoryStore:
         self._duplicates = DuplicateIndex()
         self._candidate_search = CandidateSearch(decode_vector)
         with closing(self.connect()) as connection, connection:
-            connection.executescript(SCHEMA + graph.SCHEMA + temporal.SCHEMA)
+            connection.executescript(SCHEMA + graph.SCHEMA + temporal.SCHEMA + people.SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(memories)")}
             for column in ("description", "body"):
@@ -168,6 +169,8 @@ class MemoryStore:
     def record_fact(self, fact_key, value, valid_from, evidence, *, valid_until=None, corrects_id=None):
         """Index the stable subject once. Changing values live only in the revision log."""
         key = temporal.key_for(fact_key)
+        if key.startswith("@person/"):
+            raise ValueError("Use record_observation to update a person's timeline.")
         value = required_text(value, "Value")
         evidence = required_text(evidence, "Evidence")
         start, end = temporal.interval(valid_from, valid_until)
@@ -197,6 +200,109 @@ class MemoryStore:
         with closing(self.connect()) as db:
             db.execute("BEGIN")
             return temporal.query(db, fact_key, valid_at, known_at, view, limit, offset)
+
+    def lookup_person(self, subject, property_name, *, valid_at=None, known_at=None):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            return people.lookup(db, subject, property_name, valid_at, known_at)
+
+    def record_observation(self, subject, property_name, value, valid_from, evidence, *,
+                           observation_id=None, clarification=None):
+        """Resolve under the write lock and commit the subject and revision together."""
+        if property_name not in people.PROPERTIES:
+            raise ValueError("Unsupported person property.")
+        subject = people.quoted_subject(required_text(subject, "Subject"))
+        value = required_text(value, "Value")
+        evidence = required_text(evidence, "Evidence")
+        start = temporal.instant(valid_from, "valid_from")
+        if observation_id is None and (len(valid_from) != 10 or not people.literal(evidence, valid_from)):
+            raise ValueError("Copy a YYYY-MM-DD date from the evidence.")
+        if not people.literal(evidence, value):
+            raise ValueError("Quote the exact value in evidence.")
+        source = required_text(clarification, "Clarification") if observation_id is not None else evidence
+        name, roles = people.parse(subject, source)
+        args = (subject, property_name, value, start, evidence)
+
+        def lookup(db, person):
+            if person:
+                return db.execute("SELECT memory_id FROM fact_series WHERE fact_key=?",
+                                  (people.fact_key(person, property_name),)).fetchone()
+
+        def identify(db):
+            person, candidates, new = people.resolve(db, name, roles)
+            if people.shortened(name, source, person, candidates):
+                return None, candidates, False
+            return person, candidates, new
+
+        with closing(self.connect()) as db:
+            person, _, new = identify(db)
+            title = f"{person['name'] if person else name.title()} {property_name.replace('.', ' ')}"
+            needs_vector = (person or new) and not lookup(db, person)
+        vector = unit_vector(embed([title])[0]) if needs_vector else None
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            person, candidates, new = identify(db)
+            if observation_id is not None:
+                row = db.execute("SELECT * FROM pending_mentions WHERE id=?", (observation_id,)).fetchone()
+                if not row or row["resolved_revision_id"]:
+                    raise ValueError("No open observation with that ID.")
+                if (property_name, value, start, evidence) != tuple(row[k] for k in
+                        ("property_name", "value", "valid_from", "evidence")):
+                    raise ValueError("The pending observation does not match.")
+                original, _ = people.parse(row["subject"], evidence)
+                if people.literal(source, evidence):
+                    raise ValueError("A separate user clarification is required.")
+                if not person or person["normalized"] != name or original.split()[0] != person["first_name"]:
+                    raise ValueError("Clarify with the matching person's full name.")
+            else:
+                previous = people.prior_pending(db, args)
+                if previous:
+                    return previous
+            if new:
+                person = db.execute(
+                    """INSERT INTO people(name,first_name,normalized,role,created_at)
+                       VALUES (?,?,?,?,?) RETURNING *""",
+                    (name.title(), name.split()[0], name, roles[0] if roles else "", temporal.snapshot(db)),
+                ).fetchone()
+            if not person:
+                return people.pending(db, args, candidates)
+            key = people.fact_key(person, property_name)
+            series = lookup(db, person)
+            if series:
+                memory_id = series[0]
+            else:
+                if vector is None:
+                    raise ValueError("Identity changed during this write. Retry the observation.")
+                memory_id, _ = insert_record(db, title, [], None, None, [title], [vector])
+                db.execute("INSERT INTO fact_series(memory_id, fact_key) VALUES (?, ?)", (memory_id, key))
+            result = temporal.append(db, memory_id, value, start, None, evidence, None)
+            if new:
+                # Tie visibility to the actual revision, even under a coarse or backwards clock.
+                db.execute("UPDATE people SET created_at=? WHERE id=?", (result["recorded_at"], person["id"]))
+            if observation_id is not None:
+                db.execute("UPDATE pending_mentions SET resolved_revision_id=?, clarification=? WHERE id=?",
+                           (result["revision_id"], clarification, observation_id))
+            return {"name": person["name"], "role": person["role"], "property_name": property_name, **result}
+
+    def pending_observations(self, after_id=0, limit=20):
+        if after_id < 0 or not 1 <= limit <= 100:
+            raise ValueError("Use a nonnegative after_id and a limit of 1-100.")
+        with closing(self.connect()) as db:
+            rows = db.execute("""SELECT id AS observation_id, subject, property_name, value, valid_from,
+                                        evidence, candidates FROM pending_mentions
+                                 WHERE resolved_revision_id IS NULL AND id > ? ORDER BY id LIMIT ?""",
+                              (after_id, limit + 1)).fetchall()
+        return {"observations": [{**dict(row), "candidates": json.loads(row["candidates"])}
+                                 for row in rows[:limit]], "more": len(rows) > limit}
+
+    def resolve_observation(self, observation_id, subject, clarification):
+        clarification = required_text(clarification, "Clarification")
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT * FROM pending_mentions WHERE id=?", (observation_id,)).fetchone()
+        if not row:
+            raise ValueError("Unknown pending observation.")
+        return self.record_observation(subject, row["property_name"], row["value"], row["valid_from"],
+                                       row["evidence"], observation_id=observation_id, clarification=clarification)
 
     def remember(self, title, sections=None, save_if_similar=False, *, description=None, body=None,
                  require_distinction=False, distinct_from_memory_id=None, distinction=None):

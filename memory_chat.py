@@ -10,6 +10,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from memory_db import DEFAULT_DB
+from memory_people import PEOPLE_GUIDE
 from memory_safety import single_query_identifier
 from ollama_local import CHAT_MODEL, post_ollama
 
@@ -34,11 +35,12 @@ Never infer a booking or personal detail from general knowledge. If there is no 
 
 
 @asynccontextmanager
-async def memory_session(db):
+async def memory_session(db, *, people=False, people_only=False):
     server_file = Path(__file__).with_name("memory_server.py").resolve()
     parameters = StdioServerParameters(
         command=sys.executable,
-        args=[str(server_file), "--db", str(db.resolve())],
+        args=[str(server_file), "--db", str(db.resolve()), *(["--people"] if people else []),
+              *(["--people-only"] if people_only else [])],
     )
     async with stdio_client(parameters) as (reader, writer), ClientSession(reader, writer) as session:
         await session.initialize()
@@ -85,7 +87,9 @@ def fact_arguments(arguments, user_text):
         raise RuntimeError("Supply the fact value.")
     literal = re.compile(r"(?<!\w)" + re.escape(value.strip()) + r"(?!\w)", re.IGNORECASE)
     quote = arguments.get("evidence")
-    if isinstance(quote, str) and quote.strip() and quote.strip() in user_text:
+    # For people, a short literal fragment can omit an important relationship.
+    # Bind the whole dated sentence, even when the supplied quote is literal.
+    if "subject" not in arguments and isinstance(quote, str) and quote.strip() and quote.strip() in user_text:
         if arguments.get("corrects_id") or literal.search(quote):
             return arguments
     # For a dated statement, extract only the unique sentence containing
@@ -96,7 +100,7 @@ def fact_arguments(arguments, user_text):
                       if start[:10] in s and literal.search(s)]
         if len(candidates) == 1:
             return {**arguments, "evidence": candidates[0]}
-    raise RuntimeError("Retry record_fact with value and supporting evidence copied exactly from this user message.")
+    raise RuntimeError("Retry with the value and supporting date copied exactly from this user message.")
 
 
 ISO_TIME = r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d))?(?![\w:+-])"
@@ -125,6 +129,7 @@ def fact_query_dates(text):
 
 async def chat_turn(session, tools, history, user_text, model, timeout=120):
     history.append({"role": "user", "content": user_text})
+    allowed = {tool["function"]["name"] for tool in tools}
     dates = fact_query_dates(user_text)
     calls = []
     if "valid_at" in dates and any(tool["function"]["name"] == "query_facts" for tool in tools):
@@ -160,7 +165,7 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
             function = call["function"]
             name = function["name"]
             arguments = function["arguments"]
-            if dates and name in ("query_facts", "read_memory"):
+            if dates and name in ("query_facts", "read_memory", "lookup_person"):
                 arguments = {**arguments, **dates}
                 if name == "query_facts" and "valid_at" in dates:
                     arguments["view"] = "point"
@@ -170,8 +175,12 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
                 if anchor:
                     arguments = {**arguments, "required_anchors": [anchor]}
             try:
-                if name == "record_fact":
+                if name not in allowed:
+                    raise RuntimeError(f"Unknown tool: {name}")
+                if name in ("record_fact", "record_observation"):
                     arguments = fact_arguments(arguments, user_text)
+                if name == "resolve_observation":
+                    arguments = {**arguments, "clarification": user_text}
                 result = await memory_call(session, name, arguments)
             except RuntimeError as error:
                 result = {"error": str(error)}
@@ -180,9 +189,43 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
     raise RuntimeError("The chat model reached the per-turn tool-call limit.")
 
 
-async def run_chat(db, model):
-    history = [{"role": "system", "content": SYSTEM}]
-    async with memory_session(db) as session:
+def chat_system(people, people_only=False):
+    if people_only:
+        return PEOPLE_GUIDE
+    if not people:
+        return SYSTEM
+    return (
+        "For another person's dated home.city, employer or job.title, use record_observation and "
+        "lookup_person instead of generic fact keys. Copy the subject with their role from the user. "
+        "If pending, ask for a full name. Use resolve_observation only after explicit clarification.\n"
+        + SYSTEM.replace("a changing fact", "any other changing fact"))
+
+
+def observation_receipt(calls, text, answer):
+    """In dedicated chat, present the database outcome for each attempted write."""
+    writes = [result for name, _, result in calls if name in ("record_observation", "resolve_observation")]
+    if not writes:
+        if re.match(r"^(please\s+)?(remember|record|save)\b", text, re.I):
+            return "No save was confirmed. Please give a name, dated change and value."
+        return answer
+    receipts = []
+    for result in writes:
+        status = result.get("status")
+        if status in ("saved", "already_saved"):
+            receipts.append(f"{result['name']} has {result['property_name']} recorded as "
+                            f"{result['value']} from {result['valid_from'][:10]}.")
+        elif status == "pending":
+            options = ", ".join(c["name"] for c in result["candidates"])
+            choices = f" Possible matches include {options}." if options else ""
+            receipts.append(f"Pending clarification. No timeline changed.{choices} Which full name did you mean?")
+        elif status == "already_resolved":
+            receipts.append("This observation was already resolved.")
+    return " ".join(dict.fromkeys(receipts)) or "The write failed. No save was confirmed."
+
+
+async def run_chat(db, model, *, people=False, people_only=False):
+    history = [{"role": "system", "content": chat_system(people, people_only)}]
+    async with memory_session(db, people=people, people_only=people_only) as session:
         tools = await ollama_tools(session)
         print(f"{model} · {db.resolve()} · /new starts a fresh chat · /quit exits")
         while True:
@@ -198,6 +241,9 @@ async def run_chat(db, model):
             elif text:
                 try:
                     answer, calls = await chat_turn(session, tools, history, text, model)
+                    if people_only:
+                        answer = observation_receipt(calls, text, answer)
+                        history[-1]["content"] = answer
                     if calls:
                         print("Memory tools:", ", ".join(name for name, _, _ in calls))
                     print(f"Assistant: {answer}")
@@ -208,6 +254,8 @@ async def run_chat(db, model):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Chat with local Ollama and use persistent memory through MCP.")
     parser.add_argument("--model", default=CHAT_MODEL)
+    parser.add_argument("--people", action="store_true", help="Enable experimental person observations.")
+    parser.add_argument("--people-only", action="store_true", help="Use just the person tools.")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     args = parser.parse_args()
-    asyncio.run(run_chat(args.db, args.model))
+    asyncio.run(run_chat(args.db, args.model, people=args.people, people_only=args.people_only))
