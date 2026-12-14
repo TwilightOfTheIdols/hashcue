@@ -137,6 +137,20 @@ def entry_receipt(calls, requested, answer):
         status = result.get("status")
         if status in ("saved", "corrected", "confirmed", "already_corrected", "already_saved", "pending"):
             receipts.append(f"{result['title']} (ID {result['memory_id']}) — {status.replace('_', ' ')}.")
+        elif status == "needs_review" and result.get("candidates"):
+            choices = {c["memory_id"]: c["title"] for c in result["candidates"]}
+            following = calls[i+1:]
+            if any(n == "remember" and r.get("status") in ("saved", "corrected", "already_saved")
+                   and (a.get("edit_id") in choices or
+                        (a.get("separate_token") and a["separate_token"] == result.get("separate_token")))
+                   for n, a, r in following):
+                continue
+            opened = {r.get("memory_id") for n, _, r in following if n == "read"}
+            names = ", ".join(f"{title} (ID {mid})" for mid, title in choices.items() if mid in opened)
+            if names:
+                receipts.append(f"Checked {names}. No new save or edit.")
+            else:
+                receipts.append("No save confirmed. Review " + ", ".join(choices.values()) + ".")
         elif not any(n == "remember" and r.get("memory_id") and r.get("status") != "needs_review"
                      and all(a.get(k) == args.get(k) for k in ("title", "content", "part_of", "references", "pending"))
                      for n, a, r in calls[i + 1:]):
@@ -163,8 +177,8 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
     elif universal and re.search(r"\boriginally\b|\bbefore (?:the |a )?correction\b", user_text, re.I):
         hint = "Use the same memory_id and read with historical=true for the original. For the preceding state, read previous_revision_id using revision_id."
     elif universal and create and "remember" in allowed:
-        hint = ("Create the requested memory with remember. Copy the user's facts without adding any details. "
-                "A new item need not exist yet. Use recall only to find IDs for links.")
+        hint = ("Use remember with the user's facts. On needs_review read the suggested memories before "
+                "deciding whether to reuse, edit or save separately.")
     dates = fact_query_dates(user_text)
     calls = []
     if "valid_at" in dates and any(tool["function"]["name"] == "query_facts" for tool in tools):

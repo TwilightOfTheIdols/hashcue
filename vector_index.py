@@ -7,13 +7,17 @@ from threading import Lock
 
 import numpy as np
 
+from memory_safety import identifiers
+
 
 class DuplicateIndex:
     """Incremental primary vectors, refreshed only under SQLite's write lock."""
 
-    def __init__(self):
+    def __init__(self, *, universal=False):
+        self.universal = universal
         self.records = []
         self.by_title = defaultdict(list)
+        self.by_code = defaultdict(list)
         self.matrix = None
         self.through = 0
 
@@ -25,14 +29,16 @@ class DuplicateIndex:
         # Read only committed rows before this transaction inserts anything.
         # Rolled-back saves therefore never enter the cache.
         rows = connection.execute(
-            """SELECT c.id, m.id, m.title, c.vector FROM cues c
+            """SELECT c.id, m.id, m.title, c.vector, c.cue_text FROM cues c
                JOIN memories m ON m.id = c.memory_id
                WHERE c.id > ? AND c.section_id IS NULL AND c.source IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM fact_series f WHERE f.memory_id = c.memory_id)
+                 AND m.status='active'
+                 AND NOT EXISTS (SELECT 1 FROM fact_series f WHERE f.memory_id = c.memory_id
+                                 AND (?=0 OR f.fact_key NOT LIKE '@memory/%'))
                  AND NOT EXISTS (SELECT 1 FROM people p WHERE p.memory_id = c.memory_id)
-               ORDER BY c.id""", (self.through,),
+               ORDER BY c.id""", (self.through, self.universal),
         )
-        for cue_id, memory_id, title, encoded in rows:
+        for cue_id, memory_id, title, encoded, cue in rows:
             vector = decode_vector(encoded)
             n = len(self.records)
             if self.matrix is None:
@@ -46,18 +52,37 @@ class DuplicateIndex:
             self.matrix[n] = vector
             self.records.append((memory_id, title))
             self.by_title[self.title_key(title)].append(memory_id)
+            if self.universal:
+                for code in identifiers(cue):
+                    if any(c.isalpha() for c in code):
+                        self.by_code[code].append(memory_id)
             self.through = cue_id
 
-    def nearest(self, query):
+    def scores(self, query):
         if not self.records:
-            return []
+            return np.empty(0)
         # Accumulate in double precision without allocating a double copy of the matrix.
         vectors = self.matrix[:len(self.records)]
         if len(query) != vectors.shape[1]:
             raise ValueError("Query and stored embedding dimensions differ.")
-        scores = np.einsum("ij,j->i", vectors, query, dtype=np.float64)
+        return np.einsum("ij,j->i", vectors, query, dtype=np.float64)
+
+    def nearest(self, query):
+        scores = self.scores(query)
         order = np.argsort(-scores, kind="stable")[:3]
         return [(float(scores[i]), *self.records[i]) for i in order]
+
+    def similar(self, query, minimum, *, lead):
+        """Include a weaker match only if its score stands out from the runner-up."""
+        scores = self.scores(query)
+        hits = np.flatnonzero(scores >= minimum)
+        if not len(hits) and len(scores) >= 2:
+            first = scores.argmax()
+            if scores[first] >= minimum - lead and scores[first] - np.partition(scores, -2)[-2] >= lead:
+                yield self.records[first][0]
+            return
+        for i in hits[np.argsort(-scores[hits], kind="stable")]:
+            yield self.records[i][0]
 
 
 def cue_words(text):

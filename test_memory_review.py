@@ -1,0 +1,174 @@
+"""Universal write review using controlled vector collisions and actual MCP calls."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from memory_db import MemoryStore
+from memory_server import build_server
+from memory_chat import entry_receipt, memory_call
+
+
+def vectors(texts):
+    # All ordinary examples point in one direction. Unrelated examples
+    # exercise ID and timeline evidence with zero cosine similarity.
+    return [[0, 1] if t.startswith("Other") else [1, 0] for t in texts]
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "review.db"
+        self.embed = self.enterContext(patch("memory_db.embed", side_effect=vectors))
+        self.store = MemoryStore(self.path)
+        self.save = self.store.save_entry
+
+    def count(self):
+        with closing(self.store.connect()) as db:
+            return tuple(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                         for table in ("memories", "note_versions", "cues", "memory_links", "state_links"))
+
+    def test_paraphrase_returns_current_preview_no_write_and_no_extra_embedding(self):
+        old = self.save("Kayak", "Locker LK-381")
+        mid = old["memory_id"]
+        new = self.save("Lark kayak", "Bay 2 " + "x"*300, edit_id=mid)
+        before = self.count()
+        self.embed.reset_mock()
+        r = self.save("Boat", "My boat is in bay two")
+        self.assertEqual(r["status"], "needs_review")
+        self.assertNotIn("memory_id", r)
+        self.assertEqual(len(r["candidates"]), 1)
+        hit = r["candidates"][0]
+        self.assertEqual((hit["memory_id"], hit["revision_id"]), (mid,new["revision_id"]))
+        self.assertLessEqual(len(hit["excerpt"]), 161)
+        self.assertNotIn("LK-381", str(r))
+        self.assertEqual(self.count(), before)
+        self.embed.assert_called_once_with(["Boat\nMy boat is in bay two"])
+
+    def test_distinct_retry_binds_payload_links_and_current_revision(self):
+        first = self.save("June", "Piano")
+        mid = first["memory_id"]
+        proposal = dict(title="Jude", content="Piano", references=mid)
+        review = self.save(**proposal)
+        token = review["separate_token"]
+        for change in (dict(content="Music"), dict(references=None), dict(valid_from="2024-01-01")):
+            other = self.save(**(proposal | change), separate_token=token)
+            self.assertEqual(other["status"], "needs_review")
+            self.assertNotEqual(token, other["separate_token"])
+        newer = MemoryStore(self.path).save_entry("June", "Piano at 2", edit_id=mid)
+        again = self.save(**proposal, separate_token=token)
+        self.assertEqual(again["status"], "needs_review")
+        self.assertEqual(again["candidates"][0]["revision_id"], newer["revision_id"])
+        self.assertNotEqual(again["separate_token"], token)
+        self.assertEqual(self.count(), (2,2,2,1,0))
+        saved = self.save(**proposal, separate_token=again["separate_token"])
+        self.assertEqual(saved["status"], "saved")
+        self.assertNotEqual(saved["memory_id"], mid)
+        self.assertEqual(self.save(**proposal, separate_token=again["separate_token"])["status"], "already_saved")
+        self.assertEqual(self.store.read_entry(saved["memory_id"])["links"][0]["memory_id"], mid)
+        self.assertEqual(self.count(), (3,3,3,2,0))
+        for opts in (dict(pending=True),dict(edit_id=mid)):
+            with self.assertRaises(ValueError):
+                self.save("June", "Lesson", separate_token=token, **opts)
+
+    def test_timeline_child_and_change_keep_one_subject(self):
+        first = self.save("Other home", "Durham", valid_from="2025-01-01")
+        mid = first["memory_id"]
+        r = self.save("Other home · 2025-03-17", "York", part_of=mid, valid_from="2025-03-17")
+        self.assertEqual(r["status"], "needs_review")
+        match = r["candidates"][0]
+        self.assertTrue(match["timeline"])
+        self.assertEqual((match["memory_id"], match["excerpt"]), (mid,"Durham"))
+        self.save(match["title"], "York", edit_id=mid, valid_from="2025-03-17",
+                  expected_revision_id=match["revision_id"])
+        self.assertEqual(self.store.read_entry(mid, valid_at="2025-03-01")["body"], "Durham")
+        self.assertEqual(self.store.read_entry(mid)["body"], "York")
+        self.assertEqual(self.count(), (1,0,1,0,0))
+
+    def test_code_overrides_low_similarity_and_shared_date_alone_does_not(self):
+        old = self.save("Parcel", "Reference AX-991 shipped 2025-02-01.")
+        review = self.save("Other delivery", "The code is ax-991.")
+        self.assertEqual(review["candidates"][0]["reason"], "shared code")
+        self.assertEqual(review["candidates"][0]["memory_id"], old["memory_id"])
+        self.assertEqual(self.save("Other delivery", "Shipped 2025-02-01.")["status"], "saved")
+
+    def test_independent_dates_and_repeated_dispatch(self):
+        a = self.save("Log · 2025-02-01", "Dispatch JR-119")
+        b = self.save("Log · 2025-02-02", "Dispatch JR-120")
+        self.assertEqual(b["status"], "saved")
+        r = self.save("Log · 2025-02-03", "Dispatch JR-119")
+        self.assertEqual([c["memory_id"] for c in r["candidates"]], [a["memory_id"]])
+
+    def test_fixture_can_acknowledge_independent_journal_entries(self):
+        from year_sim import import_journal_item
+        topic = import_journal_item(self.store, "Log", "Topic")
+        first = import_journal_item(self.store, "Day one", "Visit", topic)
+        self.assertNotEqual(first, topic)
+        self.assertEqual(first, import_journal_item(self.store, "Day one", "Visit", topic))
+        self.assertEqual(self.count(), (2,2,2,1,0))
+        with self.assertRaises(ValueError):
+            import_journal_item(self.store, "Day one", "Changed", topic)
+
+    def test_moderate_score_needs_a_clear_lead(self):
+        self.embed.side_effect = lambda texts: [[1, 0, 0] if t.startswith("A") else [0, 1, 0] for t in texts]
+        first = self.save("Atlas", "Project")
+        self.save("Beta", "Other")
+        with patch("memory_db.embed", return_value=[[.65, .1, .75]]):
+            match = self.save("Change", "Updated")
+        self.assertEqual(match["candidates"][0]["memory_id"], first["memory_id"])
+        with patch("memory_db.embed", return_value=[[.65, .65, .4]]):
+            self.assertEqual(self.save("Note", "Separate")["status"], "saved")
+
+    def test_future_pending_and_explicit_edits(self):
+        self.save("Rumour", "Kite", pending=True)
+        self.save("Schedule", "Kite", valid_from="2099-01-01")
+        self.assertEqual(self.save("Confirmed", "Kite")["status"], "saved")
+        self.assertEqual(self.save("Confirmed", "Kite")["status"], "already_saved")
+        same = self.save("Confirmed", "Something changed")
+        self.assertNotIn("separate_token", same)
+        self.assertEqual([r["title"] for r in same["candidates"]], ["Confirmed"])
+        self.assertNotIn("Rumour", str(same))
+
+    def test_concurrent_creates_are_serialized_and_candidates_are_bounded(self):
+        stores = [MemoryStore(self.path) for _ in range(2)]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda i: stores[i].save_entry(f"Booking {i}", "11am"), range(2)))
+        self.assertCountEqual([r["status"] for r in results], ["saved", "needs_review"])
+        self.assertEqual(self.count(), (1,1,1,0,0))
+        for i in range(5):
+            args = (f"Booking {i+2}", "11am")
+            r = self.save(*args)
+            self.assertLessEqual(len(r["candidates"]), 3)
+            self.assertEqual(self.save(*args, separate_token=r["separate_token"])["status"], "saved")
+        self.assertEqual(len(self.save("More", "Another")["candidates"]), 3)
+
+    def test_chat_receipt_handles_review_without_claiming_a_save(self):
+        review = self.save("Trip", "Rail")
+        r = self.save("Journey", "Train")
+        calls = [("remember", {}, r)]
+        self.assertIn("No save", entry_receipt(calls, True, "Saved!"))
+        calls.append(("read", {}, self.store.read_entry(review["memory_id"])))
+        self.assertIn("No new save", entry_receipt(calls, True, "Saved!"))
+        edited = self.save("Trip", "Flight", edit_id=review["memory_id"])
+        calls.append(("remember", {"edit_id": review["memory_id"]}, edited))
+        self.assertNotIn("No new save", entry_receipt(calls, True, "Saved!"))
+
+
+class ReviewToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mcp_no_prior_lookup_and_stateless_retry(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "trial.db"
+        self.enterContext(patch("memory_db.embed", side_effect=vectors))
+        server = build_server(MemoryStore(path), universal=True)
+        args = dict(title="Jude", content="Piano at five")
+        async with create_connected_server_and_client_session(server) as client:
+            first = await memory_call(client, "remember", dict(title="June",content="Piano at five"))
+            review = await memory_call(client, "remember", args)
+            self.assertEqual(review["candidates"][0]["memory_id"], first["memory_id"])
+        reopened = build_server(MemoryStore(path), universal=True)
+        async with create_connected_server_and_client_session(reopened) as client:
+            saved = await memory_call(client, "remember", dict(args, separate_token=review["separate_token"]))
+            self.assertEqual(saved["status"], "saved")
+            self.assertNotEqual(saved["memory_id"], first["memory_id"])

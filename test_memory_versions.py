@@ -11,6 +11,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from memory_chat import memory_call
 from memory_db import MemoryStore
+from offline_embeddings import distinct_vectors
 from memory_map import read_database
 from memory_server import build_server
 
@@ -18,7 +19,7 @@ from memory_server import build_server
 class VersionTests(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "versions.sqlite3"
-        self.enterContext(patch("memory_db.embed", side_effect=lambda texts: [[1, 0]] * len(texts)))
+        self.enterContext(patch("memory_db.embed", side_effect=distinct_vectors))
         self.store = MemoryStore(self.path)
         self.write = self.store.save_entry
         self.read = self.store.read_entry

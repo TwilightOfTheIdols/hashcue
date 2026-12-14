@@ -9,6 +9,7 @@ import numpy as np
 
 import memory_graph as graph
 import memory_people as people
+import memory_review as review
 import memory_time as temporal
 import memory_universal as universal
 import memory_versions as versions
@@ -144,6 +145,7 @@ class MemoryStore:
         self._search_cache = {}
         self._identifier_cache = None
         self._duplicates = DuplicateIndex()
+        self._write_index = DuplicateIndex(universal=True)
         self._candidate_search = CandidateSearch(decode_vector)
         with closing(self.connect()) as connection, connection:
             connection.executescript(SCHEMA + graph.SCHEMA + temporal.SCHEMA + people.SCHEMA)
@@ -325,11 +327,13 @@ class MemoryStore:
 
     def save_entry(self, title, content, *, edit_id=None, part_of=None, references=None,
                    pending=False, valid_from=None, corrects_id=None, expected_revision_id=None,
-                   references_revision=None, state_only=False, link_until=None):
+                   references_revision=None, state_only=False, link_until=None, separate_token=None):
         """Atomic title, content and links. Only an explicit edit may replace a record."""
         title = required_text(title, "Title")
         content = required_text(content, "Content")
         start = temporal.instant(valid_from, "valid_from") if valid_from is not None else None
+        if separate_token is not None and (pending or edit_id is not None):
+            raise ValueError("separate_token is only for a reviewed new memory.")
         if pending and any(v is not None for v in (edit_id, part_of, references, start, corrects_id,
                                                      expected_revision_id, references_revision, link_until)):
             raise ValueError("Pending memories must be unlinked. Confirm the content before linking.")
@@ -379,6 +383,9 @@ class MemoryStore:
                             valid_from=rev["valid_from"], recorded_at=rev["recorded_at"])
 
             if edit_id is None:
+                for target in (part_of, references):
+                    if target is not None:
+                        universal.active(db, target)
                 same = versions.matching_title(db, title, "pending" if pending else "active")
                 if pending:
                     mid = next((r["id"] for r in same if r["body"] == content), None)
@@ -405,8 +412,16 @@ class MemoryStore:
                         revision = temporal.at(db, mid, start, temporal.snapshot(db))
                         if revision and revision["valid_from"] == start and revision["value"] == content:
                             return finish(mid, revision, "already_saved")
-                    return {"status": "needs_review", "memory_id": versions.root(db, mid),
-                            "message": "Title exists. Read it before using edit_id or choose a distinct title."}
+                # The vector was computed outside the transaction. Refresh the
+                # index here so writers that just committed are visible too.
+                self._write_index.refresh(db, decode_vector)
+                proposal = dict(title=title, content=content, valid_from=start, part_of=part_of,
+                                references=references, references_revision=references_revision,
+                                state_only=state_only, link_until=link_until)
+                decision = review.check(db, self._write_index, vector, proposal, separate_token,
+                                        versions.root(db, mid) if same else None)
+                if decision:
+                    return decision
                 mid, _ = insert_record(db, title, [], None, None if start else content, [text], [vector])
                 if start:
                     db.execute("INSERT INTO fact_series VALUES (?,?)", (mid, f"@memory/{mid}"))

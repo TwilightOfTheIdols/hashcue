@@ -10,6 +10,7 @@ from unittest.mock import patch
 from mcp.shared.memory import create_connected_server_and_client_session
 
 import memory_db
+from offline_embeddings import distinct_vectors
 from memory_chat import chat_turn, entry_receipt, memory_call, ollama_tools
 from memory_map import read_database
 from memory_server import build_server
@@ -18,7 +19,7 @@ from memory_server import build_server
 class Entries(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.sqlite3"
-        self.embed = self.enterContext(patch("memory_db.embed", side_effect=lambda texts: [[1, 0]] * len(texts)))
+        self.embed = self.enterContext(patch("memory_db.embed", side_effect=distinct_vectors))
         self.store = memory_db.MemoryStore(self.path)
         self.save = self.store.save_entry
 
@@ -177,7 +178,7 @@ class Entries(unittest.TestCase):
 class UniversalClient(unittest.IsolatedAsyncioTestCase):
     async def test_exact_journal_date_and_first_version(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "journal.db"
-        self.enterContext(patch("memory_db.embed", return_value=[[1, 0]]))
+        self.enterContext(patch("memory_db.embed", side_effect=distinct_vectors))
         store = memory_db.MemoryStore(path)
         for i in range(1, 15):
             store.save_entry(f"Trip · 2025-05-{i:02d}", "Train notes")

@@ -8,13 +8,14 @@ import unittest
 from unittest.mock import patch
 
 from memory_db import MemoryStore
+from offline_embeddings import distinct_vectors
 from memory_map import demo, page, read_database
 
 
 class MapTests(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "sample #1.sqlite3"
-        self.enterContext(patch("memory_db.embed", side_effect=lambda texts: [[1, 0] for _ in texts]))
+        self.enterContext(patch("memory_db.embed", side_effect=distinct_vectors))
 
     def test_people_facts_and_unresolved_are_separate(self):
         store = MemoryStore(self.path)

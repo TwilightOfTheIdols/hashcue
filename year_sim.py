@@ -93,6 +93,16 @@ def events(folder):
     return [json.loads(line) for line in (folder/"events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
+def import_journal_item(store, title, content, part_of=None):
+    """The fixture defines eight separate headings and one distinct event per day."""
+    result = store.save_entry(title, content, part_of=part_of)
+    if result["status"] == "needs_review" and "separate_token" in result:
+        result = store.save_entry(title, content, part_of=part_of, separate_token=result["separate_token"])
+    if result["status"] not in ("saved", "already_saved"):
+        raise ValueError(result)
+    return result["memory_id"]
+
+
 def advance(folder, phase):
     day, tasks = SESSIONS[phase]
     done = {e["case"] for e in events(folder) if e["phase"] == phase and e["answer"]}
@@ -105,7 +115,7 @@ def advance(folder, phase):
         db.backup(snap)
     if following != "done":
         # A daily import, separate from the model's writes. Batch only embeddings.
-        parents = {topic: store.save_entry(topic, f"2025 log of {detail}.")["memory_id"]
+        parents = {topic: import_journal_item(store, topic, f"2025 log of {detail}.")
                    for topic, _, _, detail in TOPICS}
         rows = [journal(i) for i in range(day if day==1 else day+1, SESSIONS[following][0]+1)]
         for i in range(0, len(rows), 16):
@@ -114,9 +124,7 @@ def advance(folder, phase):
             vectors = dict(zip(texts, embed(texts), strict=True))
             with patch("memory_db.embed", lambda keys: [vectors[k] for k in keys]):
                 for topic, title, body in batch:
-                    result = store.save_entry(title, body, part_of=parents[topic])
-                    if result["status"] not in ("saved","already_saved"):
-                        raise ValueError(result)
+                    import_journal_item(store, title, body, part_of=parents[topic])
     (folder/"phase.txt").write_text(following)
     with closing(store.connect()) as db:
         print(following, db.execute("SELECT count(*) FROM memories").fetchone()[0], "rows")

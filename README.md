@@ -24,6 +24,11 @@ The experimental menu has three tools. Agents can save, link, revise and
 retrieve entries without assigning categories. The benchmark checks saved
 rows and links separately from search rankings and agent answers.
 
+Before creating a new memory, universal `remember` checks for existing
+subjects. A [review response](docs/universal-memory.md#reviewing-a-proposed-save)
+returns up to three candidates and leaves the archive unchanged. The agent
+can reuse an ID, edit the existing memory, or confirm a separate entry.
+
 The [embedding experiments](docs/embedding-trials.md) compare Qwen3 0.6B and
 4B on search, duplicate detection, and edits using synthetic data.
 
