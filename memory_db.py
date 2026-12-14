@@ -327,13 +327,20 @@ class MemoryStore:
 
     def save_entry(self, title, content, *, edit_id=None, part_of=None, references=None,
                    pending=False, valid_from=None, corrects_id=None, expected_revision_id=None,
-                   references_revision=None, state_only=False, link_until=None, separate_token=None):
-        """Atomic title, content and links. Only an explicit edit may replace a record."""
+                   references_revision=None, state_only=False, link_until=None, separate_token=None,
+                   distinct_from=None):
+        """Atomic title, content and links. Only an explicit edit may replace a record.
+
+        An importer can rule out one known permanent ID with distinct_from.
+        Only similarity to that identity is ignored. No relationship is stored.
+        """
         title = required_text(title, "Title")
         content = required_text(content, "Content")
         start = temporal.instant(valid_from, "valid_from") if valid_from is not None else None
-        if separate_token is not None and (pending or edit_id is not None):
-            raise ValueError("separate_token is only for a reviewed new memory.")
+        if (separate_token is not None or distinct_from is not None) and (pending or edit_id is not None):
+            raise ValueError("separate_token and distinct_from only apply to new memories.")
+        if distinct_from is not None and type(distinct_from) is not int:
+            raise ValueError("distinct_from requires a memory ID.")
         if pending and any(v is not None for v in (edit_id, part_of, references, start, corrects_id,
                                                      expected_revision_id, references_revision, link_until)):
             raise ValueError("Pending memories must be unlinked. Confirm the content before linking.")
@@ -379,7 +386,7 @@ class MemoryStore:
                             valid_from=rev["valid_from"], recorded_at=rev["recorded_at"])
 
             if edit_id is None:
-                for target in (part_of, references):
+                for target in (part_of, references, distinct_from):
                     if target is not None:
                         universal.active(db, target)
                 same = versions.matching_title(db, title, "pending" if pending else "active")
@@ -414,6 +421,8 @@ class MemoryStore:
                 proposal = dict(title=title, content=content, valid_from=start, part_of=part_of,
                                 references=references, references_revision=references_revision,
                                 state_only=state_only, link_until=link_until)
+                if distinct_from is not None:
+                    proposal["distinct_from"] = distinct_from
                 decision = review.check(db, self._write_index, vector, proposal, separate_token,
                                         versions.root(db, mid) if same else None)
                 if decision:

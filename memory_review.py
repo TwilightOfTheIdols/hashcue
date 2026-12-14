@@ -40,6 +40,9 @@ def candidates(db, index, vector, proposal):
     result = []
     for rid, reason in suggestions(index, vector, proposal):
         mid = versions.root(db, rid)
+        # Ruling out one known identity never rules out a sibling or a shared code.
+        if reason == "similar text" and mid == proposal.get("distinct_from"):
+            continue
         if mid in seen:
             continue
         series = temporal.series_key(db, mid)

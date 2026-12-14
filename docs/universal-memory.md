@@ -36,6 +36,10 @@ For example, saving "Jude piano lesson" may bring up "June's piano lesson" with 
 
 The check reuses the proposed vector. Normalized title matches and an explicitly linked parent timeline on a dated write get first consideration. A shared alphanumeric code or a cosine score of at least 0.60 qualifies other candidates. They compete on cosine, with title breaking ties. Ordinary numbered entries skip similarity-only matches when both titles have different ISO dates and the records have disjoint codes. This can miss a booking that changes both its date and its code. The check never merges or overwrites records. It scans the in-memory vectors of indexed revisions under the SQLite write lock.
 
+### Importing entries under a known heading
+
+Python importers can call `store.save_entry(title, content, part_of=heading_id, distinct_from=heading_id)` when the source guarantees that the entry and its heading are different records. This skips only similarity to that one active permanent ID. It creates no extra link. Keep the argument unchanged on a reviewed retry. Omit it if the entry might update the heading. Title, code and dated parent checks still apply, and other entries remain eligible for review. The [write intent trials](write-intent.md) explain why this option stays out of the MCP menu.
+
 ### Simpler write review
 
 Compared with [the previous trial](transfer-evaluation.md) at `980c7c2`, using the same Qwen3 0.6B embeddings. A hit means the intended ID appeared among the three suggestions. An interruption means a separate write required review. Each proposal ran in isolation.

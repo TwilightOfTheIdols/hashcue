@@ -95,9 +95,11 @@ def events(folder):
 
 def import_journal_item(store, title, content, part_of=None):
     """The fixture defines eight separate headings and one distinct event per day."""
-    result = store.save_entry(title, content, part_of=part_of)
+    # The importer knows a daily note is distinct from its heading.
+    links = dict(part_of=part_of, distinct_from=part_of)
+    result = store.save_entry(title, content, **links)
     if result["status"] == "needs_review" and "separate_token" in result:
-        result = store.save_entry(title, content, part_of=part_of, separate_token=result["separate_token"])
+        result = store.save_entry(title, content, **links, separate_token=result["separate_token"])
     if result["status"] not in ("saved", "already_saved"):
         raise ValueError(result)
     return result["memory_id"]

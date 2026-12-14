@@ -102,10 +102,44 @@ class ReviewTests(unittest.TestCase):
         r = self.save("Log · 2025-02-03", "Dispatch JR-119")
         self.assertEqual([c["memory_id"] for c in r["candidates"]], [a["memory_id"]])
 
+    def test_distinct_from_excludes_only_the_named_identity(self):
+        root = self.save("Garden", "Pruning")["memory_id"]
+        self.save("Garden log", "Pruning and watering", edit_id=root)
+        opts = dict(part_of=root, distinct_from=root)
+        first = self.save("Monday", "Pruned", **opts)
+        self.assertEqual(first["status"], "saved")
+        self.assertEqual(self.save("Monday", "Pruned", **opts)["status"], "already_saved")
+        before = self.count()
+        review = self.save("Thursday", "Pruned", **opts)
+        self.assertEqual([c["memory_id"] for c in review["candidates"]], [first["memory_id"]])
+        token = review["separate_token"]
+        changed = self.save("Thursday", "Pruned", part_of=root, separate_token=token)
+        self.assertEqual(changed["status"], "needs_review")
+        self.assertEqual(self.count(), before)
+        self.assertEqual(self.save("Thursday", "Pruned", separate_token=token, **opts)["status"], "saved")
+
+    def test_distinct_from_keeps_stronger_evidence_and_rejects_invalid_use(self):
+        mid = self.save("Studio", "Locker AX-123", valid_from="2025-01-01")["memory_id"]
+        collision = self.save("Studio", "Changed", distinct_from=mid)
+        self.assertEqual(collision["status"], "needs_review")
+        self.assertNotIn("separate_token", collision)
+        move = self.save("Studio move", "New space", valid_from="2025-10-02", part_of=mid, distinct_from=mid)
+        self.assertEqual(move["candidates"][0]["reason"], "dated parent")
+        parcel = self.save("Other parcel", "Reference BX-123")["memory_id"]
+        shared = self.save("Pickup", "Code BX-123", distinct_from=parcel)
+        self.assertIn((parcel, "shared code"), [(m["memory_id"],m["reason"]) for m in shared["candidates"]])
+        held = self.save("Rumour", "Unconfirmed", pending=True)["memory_id"]
+        for opts in (dict(pending=True, distinct_from=mid), dict(edit_id=mid, distinct_from=mid), dict(distinct_from=True),
+                     dict(distinct_from=held), dict(distinct_from=999)):
+            with self.assertRaises(ValueError):
+                self.save("Example", "Details", **opts)
+
     def test_fixture_can_acknowledge_independent_journal_entries(self):
         from year_sim import import_journal_item
         topic = import_journal_item(self.store, "Log", "Topic")
+        self.embed.reset_mock()
         first = import_journal_item(self.store, "Day one", "Visit", topic)
+        self.embed.assert_called_once()
         self.assertNotEqual(first, topic)
         self.assertEqual(first, import_journal_item(self.store, "Day one", "Visit", topic))
         self.assertEqual(self.count(), (2,2,2,1,0))
@@ -189,3 +223,15 @@ class ReviewToolTests(unittest.IsolatedAsyncioTestCase):
             saved = await memory_call(client, "remember", dict(args, separate_token=review["separate_token"]))
             self.assertEqual(saved["status"], "saved")
             self.assertNotEqual(saved["memory_id"], first["memory_id"])
+
+    async def test_import_exclusion_is_not_an_agent_override(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "distinct.db"
+        self.enterContext(patch("memory_db.embed", side_effect=vectors))
+        async with create_connected_server_and_client_session(build_server(MemoryStore(path), universal=True)) as client:
+            root = await memory_call(client, "remember", dict(title="Series", content="Film"))
+            mid = root["memory_id"]
+            tools = (await client.list_tools()).tools
+            schema = next(t.inputSchema for t in tools if t.name == "remember")
+            self.assertNotIn("distinct_from", schema["properties"])
+            review = await memory_call(client, "remember", dict(title="Friday", content="Film", part_of=mid))
+            self.assertEqual(review["candidates"][0]["memory_id"], mid)
