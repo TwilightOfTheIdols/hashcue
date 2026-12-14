@@ -26,6 +26,7 @@
     <div id="toolbar">
       <div id="stats"></div>
       <button id="unfocus" hidden data-icon="x" class="tool">Exit focus</button>
+      <button id="timeBtn" class="tool" data-icon="clock" aria-label="Time view">Now</button>
       <button id="filter" class="tool" data-icon="filter" aria-expanded="false">Display</button>
       <div id="filters" hidden></div>
     </div>
@@ -47,12 +48,19 @@
   </div>
   <aside id="details" aria-label="Memory details" hidden></aside>
 </main>
+<dialog id="time">
+  <h2>Time view</h2>
+  <p>Choose a day to explore the graph at midnight UTC. Leave either date blank to use the snapshot time.</p>
+  <label>Effective on<input id="effective" type="date"></label>
+  <label>Known on<input id="knowledge" type="date"></label>
+  <div><button id="resetTime">Reset to now</button><button id="cancelTime">Cancel</button><button id="applyTime">Apply</button></div>
+</dialog>
 <dialog id="guide">
   <button class="icon" data-icon="x" id="dismiss" aria-label="Close"></button>
   <h2>Explore the map</h2>
   <p id="summary"></p>
   <p>Drag the canvas to pan, drag a node to reposition it, and scroll or pinch to zoom. Select a node for its history and connections. Hover over a line to read its evidence.</p>
-  <p>Larger points have more connections. Solid lines show relationships. Dashed lines lead to earlier versions. Display controls which states are visible. Search includes every version.</p>
+  <p>Each point is one memory. Select a version in its history to inspect it. R-numbers identify specific revisions. Time view filters effective dates and knowledge dates. Search includes versions known at the selected time.</p>
   <p id="limit"></p>
   <div class="shortcuts"><kbd>/</kbd> Search <kbd>F</kbd> Fit graph <kbd>Esc</kbd> Close</div>
 </dialog>

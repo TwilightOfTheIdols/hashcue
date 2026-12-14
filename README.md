@@ -41,11 +41,14 @@ them for this session. Press `/` to search and `F` to fit. Select a node for
 its content, connections and history. **Focus on memory** isolates immediate
 neighbors. Use **List** to browse disconnected records.
 
-- Current, pending and earlier are states. **Display** changes visibility.
-  The inspector includes each version's text and links to the original.
+- A whole memory keeps one point through edits. Select a version in the
+  inspector to read it. **Display** filters current, pending and scheduled entries.
+- Open **Now** to choose an effective date and a knowledge cutoff independently.
+  Dates start at midnight UTC. **Reset to now** restores the snapshot.
 - `M-001` denotes memory ID 1. Older databases without universal IDs and
   the demo can still show legacy person and observation IDs.
-- Live relationships follow corrections. Citations retain original endpoints.
+- Live relationships follow corrections. A citation marked with an `R-` number
+  opens the pinned revision. Revision numbers are local to a memory.
   Section links appear between their parent records with section numbers on hover.
   Proximity has no semantic meaning.
 - Example coordinates are curated. The graph groups connected memories and

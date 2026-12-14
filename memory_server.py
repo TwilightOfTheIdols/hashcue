@@ -137,28 +137,17 @@ def register_universal(server, store, read_only):
         # literal date appearing anywhere in the text of its primary cue.
         dates = set(re.findall(r"(?<!\w)\d{4}-\d{2}-\d{2}(?!\w)", query))
         hints = list(dates) if len(dates) == 1 and not anchors else anchors
-        hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=hints)
+        hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=hints, permanent_ids=True)
         result = screen_candidates(store, hits, anchors)
         return {"matches": [{k: r[k] for k in ("memory_id", "title", "section", "exact_nickname") if k in r}
                             for r in result["matches"]]}
 
     @server.tool(structured_output=True)
     def read(memory_id: int, historical: bool = False, valid_at: str | None = None,
-             known_at: str | None = None) -> dict[str, Any]:
-        """Read content and links. For the first version, use original_id and historical=true. Dates select effective and knowledge time."""
-        entry = store.read(memory_id, historical=historical, valid_at=valid_at, known_at=known_at)
-        if entry.get("status") == "unknown":
-            return {"status": "unknown"}
-        if known_at is None and valid_at is None:
-            links = store.links(entry["memory_id"], historical=historical)
-            entry["links"] = [{"relation": e["relation"], "direction": e["direction"],
-                               "memory_id": e["neighbor"]["memory_id"], "title": e["neighbor"]["title"]}
-                              for e in links["links"]]
-            if links["truncated"]:
-                entry["more_links"] = True
-            if "original_id" in links:
-                entry["original_id"] = links["original_id"]
-        return {k: v for k, v in entry.items() if v not in ([], None) and k not in ("fact_key", "value")}
+             known_at: str | None = None, revision_id: int | None = None, history: bool = False) -> dict[str, Any]:
+        """Read current content and links. Follow previous_revision_id or next_revision_id with revision_id. historical=true opens the original. history lists writes. valid_at selects effective time and known_at limits knowledge."""
+        return store.read_entry(memory_id, revision_id=revision_id, valid_at=valid_at, known_at=known_at,
+                                history=history, historical=historical)
 
     if read_only:
         return
@@ -166,10 +155,14 @@ def register_universal(server, store, read_only):
     @server.tool(structured_output=True)
     def remember(title: str, content: str, edit_id: int | None = None, part_of: int | None = None,
                  references: int | None = None, pending: bool = False, valid_from: str | None = None,
-                 corrects_id: int | None = None) -> dict[str, Any]:
-        """Save one memory. Use exact requested titles. edit_id updates a memory, part_of and references are target IDs. For dated changes use valid_from (YYYY-MM-DD), corrects_id only fixes a dated revision. Pending items have no links. Confirm only on user request with edit_id and unchanged title and content."""
+                 corrects_id: int | None = None, expected_revision_id: int | None = None,
+                 references_revision: int | None = None, state_only: bool = False,
+                 link_until: str | None = None) -> dict[str, Any]:
+        """Save one memory. Reuse edit_id across changes. expected_revision_id guards against stale edits. valid_from schedules a state, corrects_id replaces a mistaken dated state. part_of and references are live IDs. references_revision pins the target, state_only limits the reference to this source revision, link_until is exclusive. Pending entries have no links. Confirm with edit_id and unchanged content only on request."""
         return store.save_entry(title, content, edit_id=edit_id, part_of=part_of, references=references,
-                                pending=pending, valid_from=valid_from, corrects_id=corrects_id)
+                                pending=pending, valid_from=valid_from, corrects_id=corrects_id,
+                                expected_revision_id=expected_revision_id, references_revision=references_revision,
+                                state_only=state_only, link_until=link_until)
 
 
 def register_people(server, store, read_only):

@@ -90,16 +90,19 @@ class MapTests(unittest.TestCase):
         held = save("Rumour", "Trip postponed", pending=True)["memory_id"]
         data = read_database(self.path)
         nodes = {n["memory_id"]: n for n in data["nodes"]}
-        self.assertEqual(nodes[first]["status"], "previous")
-        self.assertEqual(nodes[first]["currentId"], f"m{current}")
+        self.assertEqual(first, current)
+        self.assertEqual(updated, parent)
+        self.assertEqual(len(nodes), 4)
+        self.assertEqual([v["body"] for v in nodes[first]["states"]], ["10 am", "11 am", "12 pm"])
         self.assertEqual(nodes[held]["status"], "pending")
         self.assertEqual(nodes[current]["status"], "active")
         live = next(e for e in data["edges"] if e["relation"] == "part_of")
         self.assertEqual((live["source"],live["target"]), (f"m{current}",f"m{updated}"))
-        self.assertEqual(live["originalSource"], f"m{first}")
+        self.assertEqual(nodes[current]["body"], "12 pm")
         citation = next(e for e in data["edges"] if e["relation"] == "derived_from")
         self.assertEqual(citation["target"], f"m{first}")
-        self.assertEqual(len([e for e in data["edges"] if e["relation"] == "supersedes"]), 3)
+        self.assertEqual(citation["targetRevision"], first)
+        self.assertFalse([e for e in data["edges"] if e["relation"] == "supersedes"])
 
     def test_html_cannot_break_out_of_data_block(self):
         data = demo()

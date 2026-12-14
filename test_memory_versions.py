@@ -1,0 +1,177 @@
+"""Universal API regression tests with disposable stores and offline embeddings."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from memory_chat import memory_call
+from memory_db import MemoryStore
+from memory_map import read_database
+from memory_server import build_server
+
+
+class VersionTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "versions.sqlite3"
+        self.enterContext(patch("memory_db.embed", side_effect=lambda texts: [[1, 0]] * len(texts)))
+        self.store = MemoryStore(self.path)
+        self.write = self.store.save_entry
+        self.read = self.store.read_entry
+
+    def test_forward_backward_and_late_correction(self):
+        first = self.write("Home", "London", valid_from="2020-01-01")
+        mid = first["memory_id"]
+        future = self.write("Home", "Tokyo", edit_id=mid, valid_from="2099-01-01")
+        late = self.write("Home", "Lyon", edit_id=mid, valid_from="2024-01-01")
+        fixed = self.write("Home", "Paris", edit_id=mid, valid_from="2024-01-01",
+                           corrects_id=late["revision_id"])
+        now = self.read(mid, history=True)
+        self.assertEqual(len(now["history"]), 4)
+        self.assertEqual(now["history"][0]["valid_until"], fixed["valid_from"])
+        self.assertEqual(now["history"][2]["corrected_by"], fixed["revision_id"])
+        self.assertNotIn("corrected_by", self.read(mid, known_at=late["recorded_at"], history=True)["history"][2])
+        self.assertEqual(now["body"], "Paris")
+        self.assertEqual(now["revision_id"], fixed["revision_id"])
+        self.assertEqual(self.read(mid, revision_id=now["previous_revision_id"])["body"], "London")
+        self.assertEqual(self.read(mid, revision_id=now["next_revision_id"])["body"], "Tokyo")
+        self.assertEqual(self.read(mid, valid_at="2099-01-01")["previous_revision_id"], fixed["revision_id"])
+        self.assertEqual(self.read(mid, known_at=future["recorded_at"])["body"], "London")
+        self.assertEqual(self.read(mid, known_at=late["recorded_at"])["body"], "Lyon")
+        self.assertEqual(self.read(mid, revision_id=late["revision_id"])["body"], "Lyon")
+        self.assertEqual(self.read(mid, known_at="2010-01-01", history=True), {"status":"unknown"})
+        self.assertEqual(self.read(mid, revision_id=future["revision_id"], known_at=first["recorded_at"]),
+                         {"status":"unknown"})
+
+    def test_ordinary_note_scheduling_and_search(self):
+        a = self.write("Route", "West")
+        mid = a["memory_id"]
+        future = self.write("Tomorrow", "North", edit_id=mid, valid_from="2099-01-01")
+        b = self.write("Route", "East", edit_id=mid)
+        self.assertEqual(self.read(mid)["body"], "East")
+        self.assertEqual(self.read(mid, known_at=a["recorded_at"])["body"], "West")
+        self.assertNotIn("next_revision_id", self.read(mid, known_at=a["recorded_at"]))
+        self.assertEqual(self.read(mid)["next_revision_id"], future["revision_id"])
+        self.assertEqual(self.read(mid, valid_at="2099-01-01")["body"], "North")
+        self.assertEqual(self.read(mid, revision_id=b["revision_id"])["previous_revision_id"], a["revision_id"])
+        self.assertEqual(self.read(future["revision_id"])["memory_id"], mid)
+        self.assertEqual(self.read(mid, historical=True)["body"], "West")
+        self.assertEqual(len(read_database(self.path)["nodes"]), 1)
+        hits = self.store.recall("route", permanent_ids=True)
+        self.assertEqual([(h["memory_id"], h["title"]) for h in hits], [(mid, "Route")])
+
+    def test_future_does_not_replace_current_or_leak_title(self):
+        mid = self.write("Current", "Here")["memory_id"]
+        self.write("Scheduled", "There", edit_id=mid, valid_from="2099-01-01")
+        self.assertEqual(self.read(mid)["title"], "Current")
+        self.assertEqual(self.store.recall("Where?", permanent_ids=True)[0]["title"], "Current")
+        self.assertEqual(read_database(self.path)["nodes"][0]["label"], "Current")
+        self.assertEqual(self.write("Current", "Here")["memory_id"], mid)
+        self.assertEqual(self.write("Scheduled", "There")["status"], "needs_review")
+        self.assertEqual(len(read_database(self.path)["nodes"]), 1)
+
+    def test_atomic_version_guard(self):
+        a = self.write("Schedule","One")
+        mid = a["memory_id"]
+        def race(body):
+            try:
+                self.write("Schedule", body, edit_id=mid, expected_revision_id=a["revision_id"])
+                return True
+            except ValueError:
+                return False
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sum(pool.map(race, ("Two","Three"))), 1)
+        self.assertEqual(len(self.read(mid, history=True)["history"]), 2)
+
+    def test_live_and_pinned_targets(self):
+        home = self.write("Old home", "A")
+        mid = home["memory_id"]
+        event = self.write("Birthday", "Venue", references=mid, references_revision=home["revision_id"])
+        live = self.write("Post", "Deliver here", references=mid)
+        self.write("New home", "B", edit_id=mid)
+        pinned = self.read(event["memory_id"])["links"][0]
+        self.assertEqual(self.read(event["memory_id"], known_at=event["recorded_at"])["links"], [pinned])
+        self.assertTrue(pinned["pinned"])
+        self.assertEqual(pinned["title"], "Old home")
+        self.assertEqual(self.read(mid, revision_id=pinned["revision_id"])["body"], "A")
+        self.assertEqual(self.read(live["memory_id"])["links"][0]["title"], "New home")
+        self.assertEqual(self.read(live["memory_id"], known_at=live["recorded_at"])["links"][0]["title"], "Old home")
+        self.assertEqual(len(self.read(mid)["links"]), 1)
+        with self.assertRaises(ValueError):
+            self.write("Invalid", "Rollback", references=mid, references_revision=event["revision_id"])
+        self.assertEqual(len(read_database(self.path)["nodes"]), 3)
+
+    def test_retry_cannot_backdate_or_attach_a_stale_link(self):
+        a = self.write("Report", "First")
+        b = self.write("Source", "Published")
+        mid = a["memory_id"]
+        edit = self.write("Report", "Second", edit_id=mid)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.write("Report", "Second", edit_id=mid, references=b["memory_id"],
+                       expected_revision_id=a["revision_id"])
+        self.assertFalse(self.read(mid)["links"])
+        self.write("Report", "Second", edit_id=mid, references=b["memory_id"])
+        self.assertTrue(self.read(mid)["links"])
+        self.assertFalse(self.read(mid, known_at=edit["recorded_at"])["links"])
+
+    def test_state_only_reference_and_exclusive_end(self):
+        other = self.write("Landlord", "Sam", valid_from="2019-01-01")
+        a = self.write("Lease", "First", valid_from="2020-01-01", references=other["memory_id"],
+                       state_only=True, link_until="2021-01-01")
+        mid = a["memory_id"]
+        self.write("Lease", "Second", valid_from="2022-01-01", edit_id=mid)
+        self.assertFalse(self.read(mid)["links"])
+        self.assertFalse(self.read(mid, valid_at="2021-01-01")["links"])
+        self.assertTrue(self.read(mid, valid_at="2020-02-01")["links"][0]["state_only"])
+        self.assertTrue(self.read(mid, revision_id=a["revision_id"])["links"])
+        self.assertFalse(self.read(other["memory_id"])["links"])
+
+    def test_reverse_state_only_link_follows_effective_source(self):
+        target = self.write("Desk", "A")["memory_id"]
+        src = self.write("Assignment", "First", references=target, state_only=True)
+        self.assertEqual(self.read(target)["links"][0]["memory_id"], src["memory_id"])
+        self.write("Assignment", "Second", edit_id=src["memory_id"])
+        self.assertFalse(self.read(target)["links"])
+        self.assertTrue(self.read(target, known_at=src["recorded_at"])["links"])
+
+    def test_legacy_migration_reopens_without_embeddings(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP VIEW entry_versions")
+            db.execute("DROP TABLE note_versions")
+            db.execute("DROP TABLE state_links")
+            db.execute("ALTER TABLE memory_links DROP COLUMN valid_from")
+            db.executescript("""
+                INSERT INTO memories(id,title,body) VALUES(10,'Train','Birch'),(20,'Train','Alder'),(30,'Train','Oak');
+                INSERT INTO memory_links(source_memory_id,target_memory_id,relation,evidence)
+                    VALUES(20,10,'supersedes','Fix'),(30,20,'supersedes','Fix again');
+            """)
+        with patch("memory_db.embed", side_effect=AssertionError):
+            MemoryStore(self.path)
+            store = MemoryStore(self.path)
+            for rid,body in ((10,"Birch"),(20,"Alder"),(30,"Oak")):
+                self.assertEqual(store.read_entry(rid)["memory_id"], 10)
+                self.assertEqual(store.read_entry(rid, historical=True)["body"], body)
+            self.assertEqual(len(store.read_entry(10, history=True)["history"]), 3)
+
+
+class AgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mcp_round_trip_and_revision_scope(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "client.sqlite3"
+        self.enterContext(patch("memory_db.embed", return_value=[[1,0]]))
+        async with create_connected_server_and_client_session(build_server(MemoryStore(path), universal=True)) as client:
+            one = await memory_call(client, "remember", dict(title="Interview", content="Elm"))
+            mid = one["memory_id"]
+            two = await memory_call(client, "remember", dict(title="Interview", content="Ash", edit_id=mid))
+            self.assertEqual(two["memory_id"], mid)
+            self.assertNotEqual(one["revision_id"], two["revision_id"])
+            query = await memory_call(client,"recall",dict(query="Interview"))
+            self.assertEqual(query["matches"], [dict(memory_id=mid,title="Interview")])
+            now = await memory_call(client,"read",dict(memory_id=mid))
+            past = await memory_call(client,"read",dict(memory_id=mid,revision_id=now["previous_revision_id"]))
+            self.assertEqual(past["body"],"Elm")
+            self.assertEqual(past["next_revision_id"],two["revision_id"])

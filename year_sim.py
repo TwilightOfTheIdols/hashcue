@@ -159,7 +159,7 @@ async def probe(folder, log):
                 mid = targets[idx]
                 if not mid or phase == "start" and idx in (1,5):
                     continue
-                current = store.read(mid)["memory_id"]
+                current = store.read_entry(mid)["memory_id"]
                 hits = (await memory_call(client, "recall", {"query": q}))["matches"]
                 ids = [r["memory_id"] for r in hits]
                 ranks[q] = ids.index(current)+1 if current in ids else None

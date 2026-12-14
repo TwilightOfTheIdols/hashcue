@@ -1,6 +1,6 @@
 # Universal memory experiment
 
-HashCue can use the same entry for a person, project, document, or anything else. Give it a title and content. It can have a parent, point to another entry, or have its own children. The map calls a parent a collection based on its incoming links. A pending report has an ID and a status. It stays out of search, links and confirmed reads until confirmed.
+HashCue can use the same entry for a person, project, document, or anything else. Give it a title and content. It can have a parent, point to another entry, or have its own children. A pending report has an ID and a status. It stays out of search, links and confirmed reads until confirmed.
 
 ## Try it locally
 
@@ -17,17 +17,39 @@ Run the first command for chat or the second as an MCP stdio server. Existing MC
 | `recall` | A query for candidates. With `pending=true` this lists held reports in ID order, ignoring query. Use `after_id` to continue. |
 | `read` | A memory ID. Verify the body and links before answering or editing. |
 
-A repeat with identical title and content reuses the entry. If the same title has different content, inspect the match before submitting `edit_id` with complete replacement content. Ordinary corrections get a new version ID. Earlier IDs still open the current version. For the original, follow an outgoing `supersedes` link and open its target with `historical=true`.
+A repeat with identical title and content reuses the entry. If the same title has different content, inspect the match before submitting `edit_id` with complete replacement content. Keep the same `memory_id` across edits. The returned `revision_id` identifies one state within that memory. Pass the revision you read as `expected_revision_id` to prevent a competing edit from being overwritten.
 
 Use `pending=true` for an unresolved report. Confirm only after clarification, with its `edit_id`, original title and unchanged content. The operation preserves that ID. A conflicting active title blocks confirmation. The menu does not yet provide dismissal or merging.
 
-After many corrections, an ordinary read shows the immediate predecessor and inherited relationships. To go back further, open that predecessor with `historical=true` and follow the next link. A regression test verifies that the original parent is still visible after 100 edits even with a two-link result limit.
+## Moving through time
 
-For a value with a timeline, pass `valid_from` at creation and on changes. Later changes use the same `edit_id` and title. Supply `corrects_id` only for a mistake in a particular revision. Read with `valid_at` for effective time and `known_at` for the knowledge cutoff. Timeline search indexes the stable title, so put the subject in it.
+Suppose memory 3 originally said Birch Room. It moved to Alder Room and a later edit changed the time. These are example arguments to `read`.
+
+| Question | Arguments |
+| --- | --- |
+| What is the current booking? | `{"memory_id":3}` |
+| What did the first save say? | `{"memory_id":3,"historical":true}` |
+| Which writes were recorded, including mistakes? | `{"memory_id":3,"history":true}` |
+| What did revision 92 say? | `{"memory_id":3,"revision_id":92}` |
+| What was scheduled for May 15, as of April 30? | `{"memory_id":3,"valid_at":"2030-05-15","known_at":"2030-04-30"}` |
+
+Pass `previous_revision_id` or `next_revision_id` back as `revision_id` alongside the same memory ID. Neighbors follow effective dates, so a late correction can change the path. Explicit history lists writes in recording order and includes corrected revisions. An exact revision can still be opened after a correction. A knowledge cutoff hides all later writes. If the effective date is omitted it defaults to the knowledge cutoff, which defaults to now. Dates mean midnight UTC. Supply an ISO timestamp with an offset for finer precision.
+
+Every ordinary edit takes effect when recorded unless you specify `valid_from`. A scheduled change can be inspected immediately, and becomes current on its effective date. Supply `corrects_id` and `valid_from` together to replace an erroneous transition. Entries created with `valid_from` use the existing timeline index. Keep their title fixed and descriptive because search indexes that title. Search finds current candidates. Apply time filters in `read`.
+
+## Links and citations
+
+`part_of` and `references` follow the linked memory through edits. To quote a specific version, send both IDs from a read. For example, an invitation can preserve the original booking with `{"title":"Invitation","content":"As originally booked","references":3,"references_revision":3}`. Follow a pinned result with its returned memory and revision IDs. Add `state_only=true` to restrict the reference to the source revision, or `link_until` for an exclusive end. The link starts at the source version's effective date. Knowledge of the link starts when the link is saved.
+
+## Compatibility
+
+The universal MCP menu uses `MemoryStore.save_entry`, `read_entry` and `recall(..., permanent_ids=True)`. The classic API retains its physical IDs. The first physical ID in a whole-note edit chain becomes its permanent ID. Old IDs resolve to the same identity, and `historical=true` with an old physical ID opens that specific snapshot. Legacy timestamps can be missing or tied. Inferred write times in upgraded chains are marked `estimated`. The map opens the database read-only and groups those versions under one point.
 
 Opening a database with MemoryStore upgrades its schema even when serving a read-only menu. Use a copy to try it. The migration preserves old identifiers, adds ordinary memory IDs for resolver identities and open reports, and keeps the existing resolver tables and timeline index. It makes no embedding calls. Older identities remain reachable through their indexed observations. The specialized tools still manage those identities and their pending clarifications. The universal menu does not automatically match aliases, merge names, edit individual legacy sections or remove links.
 
 ## Evaluation
+
+The workflow results below describe the earlier interface, before permanent IDs. See [the year simulation](year-simulation.md) for the replay with permanent IDs.
 
 The retrieval check uses the existing 3,000-record fixture. It opens the fixture read-only, checks its fingerprint on a disposable copy, and passes the same question and embedding to each public MCP menu. All 54 ranked ID lists matched. Of 45 answerable questions, a relevant record ranked first on 34. All required records were in the first three on 34 and in the first five on 43. Both interfaces offered candidates on all nine unanswerable queries. Search alone cannot establish that an answer exists.
 
@@ -67,7 +89,7 @@ One Qwen run saved all five entries but mixed up revision IDs and entry IDs on b
 
 ### Tool context
 
-The writable tool definitions shrank from nine tools and 1,779 tokens to three tools and 504 tokens. The read-only menu shrank from 741 to 241 tokens. These counts use the compact JSON representation from `memory_chat.ollama_tools` with the `o200k_base` tokenizer. They exclude tool results, instructions, model reasoning and client wrappers. They measure the definition cost when included in a prompt, not total billed usage.
+With history and pinned references, the three writable universal tool definitions cost 675 tokens, up from 504. The two read-only tools cost 298, up from 241. The classic menus measure 1,779 and 741 respectively. These counts use compact JSON from `memory_chat.ollama_tools` with the `o200k_base` tokenizer. They exclude tool results, instructions, model reasoning and client wrappers.
 
 In the two natural Luna trials, the number of calls was nearly unchanged. Summing tokens for each compact JSON `[name, arguments]` and each raw structured response separately gave 931 + 5,548 tokens on classic and 551 + 1,525 on universal. That is about 68% less tool traffic on this workload. The count excludes all repeated conversation history and the external test driver. It is an estimate, not a measurement of Luna's internal token use.
 

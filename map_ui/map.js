@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const data = JSON.parse($("data").textContent);
 const icons = {
+  clock:'M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M12 6v6l4 2',
   search:'M20 20l-5-5 M17 10.5a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0',
   db:'M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 1 0 16 0V6 M4 12a8 3 0 1 0 16 0',
   help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4.4 2.6Q12 12 12 14 M12 17h.01',
@@ -15,7 +16,7 @@ const icons = {
 };
 const types = {
   active:["Current","Current memories","#b6c8bb"], pending:["Pending","Pending reports","#d8a66c"],
-  previous:["Earlier","Earlier versions","#9198ad"]
+  scheduled:["Scheduled","Outside effective dates","#9198ad"]
 };
 const relations = {
   part_of:["Part of","Contains"],references:["References","Referenced by"],
@@ -46,19 +47,58 @@ function btn(cls,text,fn,glyph){
 document.querySelectorAll("[data-icon]").forEach(b=>b.prepend(icon(b.dataset.icon)));
 $("db").append(document.createTextNode(data.name));
 $("db").title="Read-only · "+data.name;
-const nodes=new Map(data.nodes.map(n=>[n.id,{...n,links:[],kind:n.status||(n.kind==="pending"?"pending":"active")}]));
-for(const edge of data.edges){
-  const a=nodes.get(edge.source),b=nodes.get(edge.target);
-  a.links.push({to:b,edge,relation:relations[edge.relation][0]});
-  if(a!==b)b.links.push({to:a,edge,relation:relations[edge.relation][1]});
+// The snapshot is immutable. Rebuild the visible graph for the two cutoffs.
+let nodes, all, kinds, enabled, edges;
+let when=data.snapshot, known=data.snapshot, preview=null;
+const earlier=(a,b)=>!a||a.replace(" ","T").replace(/(\d\d:\d\d:\d\d)$/,"$1.000000Z")<=b;
+function project(){
+  nodes=new Map();edges=[];
+  const dated=when!==data.snapshot||known!==data.snapshot;
+  for(const item of data.nodes){
+    let n={...item,links:[],kind:item.status||"active"};
+    const states=item.states||item.revisions?.map(r=>({...r,title:item.key.startsWith("@memory/")?item.subject:r.value,body:r.value}));
+    if(states){
+      n.states=states.filter(v=>earlier(v.recorded_at,known)).sort((a,b)=>
+        (a.valid_from||"").localeCompare(b.valid_from||"")||a.revision_id-b.revision_id);
+      const corrected=new Set(n.states.map(v=>v.corrects_id));
+      for(const v of n.states)v.replaced=corrected.has(v.revision_id);
+      const active=n.states.filter(v=>!v.replaced&&earlier(v.valid_from,when)).at(-1);
+      const live=active&&(!active.valid_until||when<active.valid_until)?active:null;
+      n.current=live?.revision_id;
+      const state=preview?.id===n.id?n.states.find(v=>v.revision_id===preview.rev):live;
+      if(!state&&(!n.states.length||dated))continue;
+      if(!state)n.kind="scheduled";
+      else {
+        n.label=state.title;n.body=state.body;n.revision=state.revision_id;
+        n.description=state.description??(item.revisions?item.description:null);
+        n.sections=state.sections||[];
+      }
+    }else{
+      if(dated&&(!item.created||!earlier(item.created,known)||!earlier(item.created,when)))continue;
+      n.revision=n.memory_id;
+    }
+    if(dated)n.aliases=[];
+    nodes.set(n.id,n);
+  }
+  for(const e of data.edges){
+    const a=nodes.get(e.source),b=nodes.get(e.target);
+    if(!a||!b||!earlier(e.recorded_at,known)||!earlier(e.valid_from||e.recorded_at,when)
+       ||(e.valid_until&&when>=e.valid_until)||(e.sourceRevision&&e.sourceRevision!==a.revision))continue;
+    if(e.targetRevision&&b.revision!==e.targetRevision&&!b.states?.some(v=>v.revision_id===e.targetRevision))continue;
+    edges.push(e);
+    a.links.push({to:b,edge:e,relation:relations[e.relation][0],pin:e.targetRevision});
+    if(a!==b)b.links.push({to:a,edge:e,relation:relations[e.relation][1],pin:e.sourceRevision});
+  }
+  for(const n of nodes.values()){
+    n.live=n.links;
+    n.versions=n.states||[];
+  }
+  all=[...nodes.values()].sort((a,b)=>b.live.length-a.live.length || b.versions.length-a.versions.length);
+  kinds=Object.keys(types).filter(k=>all.some(n=>n.kind===k));
+  enabled=new Set(kinds);
 }
-for(const n of nodes.values()){
-  n.live=n.links.filter(l=>l.edge.relation!=="supersedes");
-  n.versions=n.links.filter(l=>l.edge.relation==="supersedes");
-}
-const all=[...nodes.values()].sort((a,b)=>b.live.length-a.live.length || b.versions.length-a.versions.length);
-const kinds=Object.keys(types).filter(k=>all.some(n=>n.kind===k));
-const enabled=new Set(kinds.filter(k=>k!=="previous")), canvas=$("canvas"), query=$("query");
+project();
+const canvas=$("canvas"),query=$("query");
 const compact=matchMedia("(max-width:840px)");
 const MAX=600;
 let selected=null,focus=null,listing=false,shown=[],visible=[],cursor=0,results=[],listMax=80;
@@ -102,6 +142,7 @@ function details(n){
     setTimeout(()=>ref.replaceChildren(document.createTextNode(idText(n)),icon("copy")),1500);
   });
   ref.title="Copy map ID";ref.append(icon("copy"));identity.append(tag,ref);
+  if(preview?.id===n.id)tag.lastChild.textContent="Revision "+n.revision;
   body.append(identity,el("h2",null,n.label));
   if(n.description&&n.description!==n.body)body.append(el("p",null,n.description));
   if(n.body)body.append(el("p",null,n.body));
@@ -121,47 +162,31 @@ function details(n){
     body.append(section("Sections",n.sections.length));
     for(const s of n.sections)expand(s.label,s.body,"Section #"+s.id);
   }
-  if(n.revisions){
-    body.append(section("History",n.revisions.length));
-    if(n.key&&!n.key.startsWith("@memory/"))body.append(el("small",null,n.key));
-    if(!n.current)body.append(el("p",null,"No value is currently in effect."));
-    const replaced=new Set(n.revisions.map(r=>r.corrects_id));
-    for(const r of n.revisions){
-      const status=r.revision_id===n.current?"Current · ":replaced.has(r.revision_id)?"Corrected · ":"";
-      const end=r.valid_until?" until "+dateText(r.valid_until):"";
-      expand(status+r.value,r.evidence,"Effective "+dateText(r.valid_from)+end+"\nRecorded "+dateText(r.recorded_at)+
-        "\nRevision #"+r.revision_id+(r.corrects_id?" corrects #"+r.corrects_id:""),r.revision_id===n.current);
+  if(n.states?.length){
+    const states=[...n.states].reverse();
+    body.append(section("Version history",states.length));
+    for(const v of states){
+      const state=v.replaced?"Corrected":v.revision_id===n.current?"Current":v.valid_from>when?"Scheduled":"Earlier";
+      const b=row(n,state+" · R-"+v.revision_id,()=>inspect(n.id,v.revision_id));
+      b.querySelector("b").textContent=v.body||v.title;
+      const dates=el("small",null,"Effective "+(dateText(v.valid_from)||"unknown"));
+      b.querySelector(".text").append(dates);
+      b.title="Recorded "+(dateText(v.recorded_at)||"unknown")+(v.estimated?" (estimated)":"")+
+        (v.corrects_id?" · corrects R-"+v.corrects_id:"")+(v.evidence?"\n"+v.evidence:"");
+      b.classList.add("revision");
+      if(n.revision===v.revision_id){b.disabled=true;b.classList.add("chosen");}
+      body.append(b);
     }
   }
   if(n.candidates)body.append(section("Unconfirmed candidates"),el("p",null,n.candidates.map(c=>c.name+" · "+c.role).join("\n")||"No candidate yet."));
   const openLink=link=>{
-    const b=row(link.to,link.relation+" · "+idText(link.to),()=>{
+    const pin=link.pin?" · R-"+link.pin:"";
+    const b=row(link.to,link.relation+" · "+idText(link.to)+pin,()=>{
+      if(link.pin&&link.to.states)return inspect(link.to.id,link.pin);
       enabled.add(link.to.kind);if(focus)focus=link.to;choose(link.to,true);
     });
     b.title=describeEdge(link.edge); body.append(b);
   };
-  if(n.versions.length){
-    const chain=[],seen=new Set();
-    let item=nodes.get(n.currentId)||n;
-    while(item&&!seen.has(item)){
-      seen.add(item);chain.push(item);
-      item=item.versions.find(l=>l.edge.source===item.id&&!l.edge.sourceSection)?.to;
-    }
-    if(chain.length>1){
-      body.append(section("Version history",chain.length));
-      for(const [index,v] of chain.entries()){
-        const b=row(v,(index===0?"Current":index===chain.length-1?"Original":"Earlier")+" · "+idText(v),()=>{
-          enabled.add(v.kind);if(focus)focus=v;choose(v,true);
-        });
-        b.querySelector("b").textContent=v.body||v.label;
-        b.classList.add("revision");
-        b.classList.toggle("chosen",n===v);
-        if(n===v)b.disabled=true;
-        body.append(b);
-      }
-    }
-    for(const link of n.versions)if(link.edge.sourceSection)openLink(link);
-  }
   body.append(section("Connections",n.live.length));
   if(!n.live.length) body.append(el("p",null,"No saved connections."));
   for(const link of n.live)openLink(link);
@@ -169,7 +194,17 @@ function details(n){
   actions.append(btn("",focus===n?"Exit focus":"Focus on memory",()=>{focus=focus===n?null:n;listing=false;refresh(true);},"focus"));
   panel.append(bar,body,actions);
 }
+function inspect(id,rev){
+  preview=nodes.get(id)?.current===rev?null:{id,rev};
+  const wasFocused=!!focus;
+  project();selected=nodes.get(id);focus=wasFocused?selected:null;
+  refresh(true);
+}
 function choose(n,reframe=false){
+  if(preview&&n?.id!==preview.id){
+    const focusId=focus?.id;
+    preview=null;project();n=nodes.get(n?.id);focus=nodes.get(focusId);reframe=true;
+  }
   if(n&&!enabled.has(n.kind))reframe=true;
   selected=n;
   if(n)enabled.add(n.kind);
@@ -197,7 +232,7 @@ function filters(){
     label.append(input,document.createTextNode(types[k][1]),el("small",null,total));
     $("filters").append(label);
   }
-  $("filters").append(btn("","Show all versions",()=>{kinds.forEach(k=>enabled.add(k));refresh(true);}));
+  $("filters").append(btn("","Show all memories",()=>{kinds.forEach(k=>enabled.add(k));refresh(true);}));
   $("stats").textContent=focus?focus.label:(!listing&&visible.length>MAX?shown.length+" of ":"")+visible.length+(visible.length===1?" memory":" memories");
 }
 function populateList(){
@@ -216,12 +251,13 @@ function refresh(reframe){
   const ordered=center?[...new Set([center,...center.links.map(l=>l.to),...visible])]:visible;
   shown=ordered.filter(n=>membership.has(n)).slice(0,MAX);
   $("empty").hidden=visible.length>0;
-  $("empty").textContent=all.length?"No matches. Try another filter.":"This database has no memories yet.";
+  $("empty").textContent=all.length?"No matches. Try another filter.":
+    data.nodes.length?"No memories at these dates. Change the time view or reset to now.":"This database has no memories yet.";
   $("list").hidden=!listing;canvas.style.visibility=listing?"hidden":"visible";
   $("zoom").hidden=listing;
   $("graphBtn").setAttribute("aria-pressed",!listing);$("listBtn").setAttribute("aria-pressed",listing);
   $("unfocus").hidden=!focus;
-  $("summary").textContent=data.name+" · "+all.length+" nodes · "+data.edges.length+" connections";
+  $("summary").textContent=data.name+" · "+all.length+" nodes · "+edges.length+" connections";
   $("limit").textContent=visible.length>MAX?"The graph shows up to "+MAX+" nodes. Search and List include the entire database.":"";
   filters();details(selected);
   if(listing)populateList();
@@ -389,7 +425,7 @@ function draw(reframe){
   layout();hideTip();paths=[];
   $("edges").replaceChildren();$("nodes").replaceChildren();
   const set=new Set(shown);
-  for(const [i,e] of data.edges.entries()){
+  for(const [i,e] of edges.entries()){
     const a=nodes.get(e.source),b=nodes.get(e.target);
     if(!set.has(a)||!set.has(b))continue;
     const group=svg("g",{class:"connection"}),line=svg("path",{class:"path"}),hit=svg("path",{class:"hit"});
@@ -409,7 +445,7 @@ function draw(reframe){
       circle(r+5,{fill:"none",stroke:color,"stroke-width":1.3,class:"ring"}),
       circle(r,{fill:color,class:"disc"}));
     const label=svg("text",{"text-anchor":"middle"});
-    label.textContent=clip(n.label,shown.length<18?40:26)+(n.versions.length&&enabled.has("previous")?" · "+idText(n):"");g.append(label);
+    label.textContent=clip(n.label,shown.length<18?40:26);g.append(label);
     g.onpointerenter=ev=>{if(!ev.buttons&&ev.pointerType==="mouse"){
       for(const {a,b,line} of paths)if(a===n||b===n)line.classList.add("hot");
       if(n!==selected&&(n.label.length>26||label.style.visibility==="hidden"))tip(ev,n.label+"\n"+flavor(n));
@@ -471,6 +507,21 @@ $("unfocus").onclick=()=>{focus=null;refresh(true);};
 function showFilters(show){$("filters").hidden=!show;$("filter").setAttribute("aria-expanded",show);}
 $("filter").onclick=()=>showFilters($("filters").hidden);
 $("help").onclick=()=>$("guide").showModal();
+const cutoff=input=>input.value?input.value+"T00:00:00.000000Z":data.snapshot;
+$("timeBtn").onclick=()=>{
+  $("effective").value=when===data.snapshot?"":when.slice(0,10);
+  $("knowledge").value=known===data.snapshot?"":known.slice(0,10);
+  $("time").showModal();
+};
+$("cancelTime").onclick=()=>$("time").close();
+$("applyTime").onclick=()=>{
+  when=cutoff($("effective"));known=cutoff($("knowledge"));
+  $("timeBtn").lastChild.textContent=$("effective").value||($("knowledge").value?"Known "+$("knowledge").value:"Now");
+  $("timeBtn").title="Effective "+dateText(when)+" · Known "+dateText(known);
+  $("time").close();preview=null;focus=null;
+  project();selected=nodes.get(selected?.id);refresh(true);
+};
+$("resetTime").onclick=()=>{$("effective").value=$("knowledge").value="";$("applyTime").click();};
 $("dismiss").onclick=()=>$("guide").close();
 function openResult(n){
   query.value="";query.blur();$("suggest").hidden=true;
@@ -487,10 +538,9 @@ function search(){
   const output=$("suggest");output.replaceChildren();cursor=0;output.hidden=!text;
   if(!text)return;
   const matches=n=>[n.label,n.id,idText(n),n.key,n.description,n.body,...(n.aliases||[]).map(a=>a.text),
-    ...(n.sections||[]).map(s=>s.label+" "+s.body),...(n.revisions||[]).map(r=>r.value+" "+r.evidence)]
+    ...(n.sections||[]).map(s=>s.label+" "+s.body),...(n.states||[]).map(r=>[r.title,r.body,r.evidence].join(" "))]
     .some(s=>s?.toLowerCase().includes(text));
-  results=all.filter(matches).sort((a,b)=>Number(b.label.toLowerCase().includes(text))-Number(a.label.toLowerCase().includes(text))
-    ||Number(a.kind==="previous")-Number(b.kind==="previous")).slice(0,40);
+  results=all.filter(matches).sort((a,b)=>Number(b.label.toLowerCase().includes(text))-Number(a.label.toLowerCase().includes(text))).slice(0,40);
   for(const n of results)output.append(row(n,flavor(n),()=>openResult(n)));
   if(!results.length)output.append(el("p",null,"No matching memories"));
   else output.firstChild.classList.add("chosen");
@@ -511,7 +561,7 @@ document.addEventListener("pointerdown",e=>{
   if(!e.target.closest("#filter,#filters"))showFilters(false);
 });
 document.onkeydown=e=>{
-  if(e.ctrlKey||e.altKey||e.metaKey||$("guide").open)return;
+  if(e.ctrlKey||e.altKey||e.metaKey||$("guide").open||$("time").open)return;
   if(e.key==="Escape"){
     if(!$("filters").hidden)showFilters(false);
     else if(!$("suggest").hidden||document.activeElement===query){$("suggest").hidden=true;query.blur();}

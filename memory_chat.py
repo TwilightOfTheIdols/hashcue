@@ -161,7 +161,7 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
     if universal and requested and (hold or uncertain) and "remember" in allowed:
         hint = "Save the unconfirmed report directly with remember(pending=true). Omit links and edit_id."
     elif universal and re.search(r"\boriginally\b|\bbefore (?:the |a )?correction\b", user_text, re.I):
-        hint = "Read the current item. Follow its outgoing supersedes link and read that older ID with historical=true."
+        hint = "Use the same memory_id and read with historical=true for the original. For the preceding state, read previous_revision_id using revision_id."
     elif universal and create and "remember" in allowed:
         hint = ("Create the requested memory with remember. Copy the user's facts without adding any details. "
                 "A new item need not exist yet. Use recall only to find IDs for links.")

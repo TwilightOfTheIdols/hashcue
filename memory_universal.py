@@ -68,11 +68,14 @@ def editable(db, mid):
         raise ValueError("This identity is managed by the name resolver. Edit its linked observations.")
 
 
-def connect(db, mid, parent, reference, evidence):
+def connect(db, mid, parent, reference, evidence, valid_from=None, recorded_at=None):
     for target, relation in ((parent, "part_of"), (reference, "references")):
         if target is not None:
             active(db, target)
             target = graph.current(db, (target, None))
             if not any(edge["relation"] == relation and direction == "outgoing" and neighbor == target
                        for edge, direction, neighbor in graph.neighbors(db, (mid, None))):
-                graph.add(db, (mid, None), relation, target, evidence)
+                edge = graph.add(db, (mid, None), relation, target, evidence)
+                if valid_from and edge["added"]:
+                    db.execute("UPDATE memory_links SET valid_from=?, created_at=coalesce(?,created_at) WHERE id=?",
+                               (valid_from, recorded_at, edge["id"]))

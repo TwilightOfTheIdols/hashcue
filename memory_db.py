@@ -11,6 +11,7 @@ import memory_graph as graph
 import memory_people as people
 import memory_time as temporal
 import memory_universal as universal
+import memory_versions as versions
 from memory_safety import identifiers
 from ollama_local import EMBEDDING_MODEL, embed
 from vector_index import AliasLookup, CandidateSearch, DuplicateIndex
@@ -161,6 +162,7 @@ class MemoryStore:
             if saved_model != EMBEDDING_MODEL:
                 raise ValueError(f"This database was indexed with {saved_model}.")
             universal.migrate(connection)
+            versions.migrate(connection)
 
     def connect(self):
         connection = sqlite3.connect(self.path)
@@ -322,13 +324,20 @@ class MemoryStore:
                                        row["evidence"], observation_id=observation_id, clarification=clarification)
 
     def save_entry(self, title, content, *, edit_id=None, part_of=None, references=None,
-                   pending=False, valid_from=None, corrects_id=None):
+                   pending=False, valid_from=None, corrects_id=None, expected_revision_id=None,
+                   references_revision=None, state_only=False, link_until=None):
         """Atomic title, content and links. Only an explicit edit may replace a record."""
         title = required_text(title, "Title")
         content = required_text(content, "Content")
         start = temporal.instant(valid_from, "valid_from") if valid_from is not None else None
-        if pending and any(v is not None for v in (edit_id, part_of, references, start, corrects_id)):
+        if pending and any(v is not None for v in (edit_id, part_of, references, start, corrects_id,
+                                                     expected_revision_id, references_revision, link_until)):
             raise ValueError("Pending memories must be unlinked. Confirm the content before linking.")
+        if expected_revision_id is not None and edit_id is None:
+            raise ValueError("expected_revision_id requires edit_id.")
+        scoped = state_only or references_revision is not None or link_until is not None
+        if scoped and references is None:
+            raise ValueError("Specify references for a scoped link.")
         if corrects_id is not None and (edit_id is None or not start):
             if edit_id is None and not start:
                 raise ValueError("For an ordinary correction, retry with edit_id set to the memory_id you read. "
@@ -339,27 +348,38 @@ class MemoryStore:
             with closing(self.connect()) as db:
                 status = universal.state(db, edit_id)
                 key = temporal.series_key(db, edit_id)
+                canonical = versions.root(db, edit_id)
+                if status == "active" and key is None:
+                    universal.editable(db, edit_id)
+                    sections = db.execute("SELECT 1 FROM sections WHERE memory_id=?", (edit_id,)).fetchone()
             if status == "active" and key is None:
-                if start:
-                    raise ValueError("An ordinary note has no timeline. Create a separate dated entry.")
-                if not self.read(edit_id).get("body"):
-                    raise ValueError("Use the section editor for a section-only memory.")
-                result = self.correct((edit_id, None), title, None, content, body=content,
-                                      part_of=part_of, references=references, reuse_identical=True)
-                return {k: result[k] for k in ("status", "memory_id", "title")}
-            if key and (key.startswith("@person/") or not start):
-                raise ValueError("Use the person resolver for managed observations. Dated changes need valid_from.")
-        text = title if start else f"{title}\n{content}"
+                if sections:
+                    raise ValueError("Use the section editor for a memory with sections.")
+            if key and key.startswith("@person/"):
+                raise ValueError("Use the person resolver for managed observations.")
+        text = title if start and edit_id is None else f"{title}\n{content}"
         vector = None if pending or key else unit_vector(embed([text])[0])
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            def finish(mid, rev, outcome):
+                rid = rev["revision_id"]
+                source = mid if temporal.series_key(db, mid) else rid
+                written = versions.clock(db) if outcome == "already_saved" else rev["recorded_at"]
+                before = db.total_changes
+                universal.connect(db, source, part_of, None if scoped else references, content,
+                                  valid_from=rev["valid_from"], recorded_at=written)
+                if scoped:
+                    versions.bind(db, mid, rev, references, references_revision, state_only, link_until, written)
+                # A retry may acknowledge an identical write, but a stale client
+                # must never be able to change a link through the retry path.
+                if (outcome == "already_saved" and expected_revision_id not in (None, rid)
+                        and db.total_changes != before):
+                    raise ValueError("The memory changed. Read the current revision before editing.")
+                return dict(status=outcome, memory_id=mid, revision_id=rid, title=title,
+                            valid_from=rev["valid_from"], recorded_at=rev["recorded_at"])
+
             if edit_id is None:
-                same = db.execute("""SELECT id,title,body FROM memories WHERE title=? COLLATE NOCASE AND status=?
-                                   AND NOT EXISTS (SELECT 1 FROM pending_mentions WHERE memory_id=memories.id)
-                                   AND NOT EXISTS (SELECT 1 FROM people WHERE memory_id=memories.id)
-                                   AND NOT EXISTS (SELECT 1 FROM memory_links WHERE relation='supersedes'
-                                                   AND target_memory_id=memories.id AND target_section_id IS NULL)""",
-                                  (title, "pending" if pending else "active")).fetchall()
+                same = versions.matching_title(db, title, "pending" if pending else "active")
                 if pending:
                     mid = next((r["id"] for r in same if r["body"] == content), None)
                     if not mid:
@@ -377,15 +397,15 @@ class MemoryStore:
                     old = same[0]
                     mid = old["id"]
                     series = temporal.series_key(db, mid)
-                    if not series and not start and old["body"] == content:
-                        universal.connect(db, mid, part_of, references, content)
-                        return {"status": "already_saved", "memory_id": mid, "title": old["title"]}
+                    if not series and not start and old["body"] == content and (
+                            not old["valid_from"] or old["valid_from"] <= versions.clock(db)):
+                        version = versions.ensure(db, mid)
+                        return finish(version["memory_id"], version, "already_saved")
                     if series and start:
                         revision = temporal.at(db, mid, start, temporal.snapshot(db))
                         if revision and revision["valid_from"] == start and revision["value"] == content:
-                            universal.connect(db, mid, part_of, references, content)
-                            return {"status": "already_saved", "memory_id": mid, "title": old["title"]}
-                    return {"status": "needs_review", "memory_id": mid,
+                            return finish(mid, revision, "already_saved")
+                    return {"status": "needs_review", "memory_id": versions.root(db, mid),
                             "message": "Title exists. Read it before using edit_id or choose a distinct title."}
                 mid, _ = insert_record(db, title, [], None, None if start else content, [text], [vector])
                 if start:
@@ -399,23 +419,105 @@ class MemoryStore:
                         raise ValueError("Use resolve_observation for this identity clarification.")
                     if (title, content) != (row["title"], row["body"]) or start:
                         raise ValueError("Confirm a pending memory with its exact title and content.")
-                    if db.execute("""SELECT 1 FROM memories WHERE title=? COLLATE NOCASE AND status='active'
-                                     AND NOT EXISTS (SELECT 1 FROM memory_links WHERE relation='supersedes'
-                                         AND target_memory_id=memories.id AND target_section_id IS NULL)""",
-                                  (title,)).fetchone():
+                    if versions.matching_title(db, title, "active", include_managed=True):
                         raise ValueError("A current memory already has this title. Review it before confirming.")
                     db.execute("UPDATE memories SET status='active' WHERE id=?", (mid,))
                     db.execute("INSERT INTO cues(memory_id,cue_text,vector) VALUES (?,?,?)",
                                (mid, text, encode_vector(vector)))
                     status = "confirmed"
+                elif row["status"]=="active" and not key:
+                    universal.editable(db, mid)
+                    versions.ensure(db, mid)
+                    latest = versions.latest(db, canonical)
+                    now = versions.clock(db)
+                    active = versions.point(db, canonical, start or now, now)
+                    if (active and active["title"] == title and active["body"] == content
+                            and (not start or active["valid_from"] == start)
+                            and (not corrects_id or active["corrects_id"] == corrects_id)):
+                        return finish(canonical, active, "already_saved")
+                    if expected_revision_id is not None and (not active or active["revision_id"] != expected_revision_id):
+                        raise ValueError("The memory changed. Read the current revision before editing.")
+                    if mid != canonical and mid != latest["revision_id"]:
+                        raise ValueError("Stale revision. Read the permanent memory ID before editing.")
+                    if corrects_id is not None:
+                        if not db.execute(versions.VISIBLE+" AND v.revision_id=?",
+                                          (canonical, now, corrects_id)).fetchone():
+                            raise ValueError("That revision is missing or already corrected.")
+                    if start and active and active["valid_from"] == start and corrects_id != active["revision_id"]:
+                        raise ValueError("That date already has a state. Specify corrects_id to replace it.")
+                    previous = latest["revision_id"]
+                    if db.execute("SELECT 1 FROM sections WHERE memory_id=?", (previous,)).fetchone():
+                        raise ValueError("Use the section editor for a memory with sections.")
+                    rid, _ = insert_record(db, title, [], None, content, [text], [vector])
+                    rev = versions.register(db, rid, canonical, previous=latest, valid_from=start,
+                                            corrects_id=corrects_id)
+                    graph.add(db, (rid, None), "supersedes", (previous, None), content)
+                    return finish(canonical, rev, "corrected")
                 elif row["status"] != "active" or not key or row["title"] != title:
                     raise ValueError("Read the current memory and preserve the timeline title.")
-            receipt = {"memory_id": mid, "title": title, "status": status}
-            if start:
-                revision = temporal.append(db, mid, content, start, None, content, corrects_id)
-                receipt.update(status=revision["status"], revision_id=revision["revision_id"])
-            universal.connect(db, mid, part_of, references, content)
-            return receipt
+            if start or key:
+                now = versions.clock(db)
+                if expected_revision_id is not None:
+                    active = temporal.at(db, mid, start or now, now)
+                    if not active or active["revision_id"] != expected_revision_id:
+                        raise ValueError("The memory changed. Read the current revision before editing.")
+                if not start:
+                    active = temporal.at(db, mid, now, now)
+                    if active and active["value"] == content:
+                        return finish(mid, active, "already_saved")
+                revision = temporal.append(db, mid, content, start or now, None, content, corrects_id)
+                return finish(mid, revision, revision["status"])
+            return finish(mid, versions.register(db, mid, mid), status)
+
+    def read_entry(self, memory_id, *, revision_id=None, valid_at=None, known_at=None,
+                   history=False, historical=False):
+        """Stable public ID plus an exact state, with both axes of time applied to its links."""
+        if (historical or revision_id is not None) and valid_at is not None:
+            raise ValueError("Choose an exact revision or valid_at.")
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            universal.active(db, memory_id)
+            mid = versions.root(db, memory_id)
+            known = versions.clock(db, known_at)
+            when = temporal.instant(valid_at, "valid_at") if valid_at is not None else known
+            key = temporal.series_key(db, mid)
+            if historical and revision_id is None:
+                if key:
+                    first = db.execute("""SELECT revision_id FROM fact_revisions WHERE memory_id=?
+                                          AND recorded_at<=? ORDER BY recorded_at LIMIT 1""", (mid, known)).fetchone()
+                    if not first:
+                        return {"status": "unknown"}
+                    revision_id = first[0]
+                else:
+                    revision_id = memory_id
+            row = versions.point(db, mid, when, known, revision_id)
+            if row and not row["recorded_at"] and (valid_at is not None or known_at is not None):
+                return {"status": "unknown"}
+            if not row:
+                if history and revision_id is None:
+                    first = db.execute("""SELECT revision_id FROM entry_versions WHERE memory_id=?
+                                          AND recorded_at<=? ORDER BY recorded_at LIMIT 1""", (mid, known)).fetchone()
+                    if first:
+                        original = versions.point(db, mid, when, known, first[0])
+                        return {"status": "unknown", "memory_id": mid,
+                                "history": versions.describe(db, original, known, True)["history"]}
+                return {"status": "unknown"}
+            entry = versions.describe(db, row, known, history)
+            if not key:
+                explicit = revision_id is not None or valid_at is not None or known_at is not None
+                head = versions.latest(db, mid)
+                exact = explicit or (head is not None and head["revision_id"] != row["revision_id"])
+                raw = self._read_at(db, (row["revision_id"], None), historical=exact)
+                for field in ("sections", "description"):
+                    if raw.get(field):
+                        entry[field] = raw[field]
+                entry["original_id"] = mid
+            if revision_id is not None:
+                when = row["valid_from"] or known
+            entry.update(versions.relationships(db, row, when, known))
+            if not entry["more_links"]:
+                del entry["more_links"]
+            return entry
 
     def pending_entries(self, after_id=0, limit=20):
         if after_id < 0 or not 1 <= limit <= 100:
@@ -573,6 +675,9 @@ class MemoryStore:
             memory_id, section_ids = insert_record(connection, title, cleaned, description, body, texts, vectors)
             replacement = (memory_id, section_ids[0] if previous[1] is not None else None)
             link = graph.add(connection, replacement, "supersedes", previous, evidence)
+            if previous[1] is None:
+                prior = versions.ensure(connection, previous[0])
+                versions.register(connection, memory_id, prior["memory_id"], previous=prior)
             universal.connect(connection, memory_id, part_of, references, evidence)
             return {"status": "corrected", "correction": link,
                     **self._read_at(connection, previous, historical=False)}
@@ -625,6 +730,18 @@ class MemoryStore:
             connection.execute("BEGIN")
             universal.active(connection, memory_id)
             graph.describe(connection, ref)
+            if section_id is None and not historical and not temporal.series_key(connection, memory_id):
+                mid = versions.root(connection, memory_id)
+                if versions.latest(connection, mid):
+                    known = versions.clock(connection, known_at)
+                    when = temporal.instant(valid_at, "valid_at") if valid_at is not None else known
+                    state = versions.point(connection, mid, when, known)
+                    if not state:
+                        return {"status": "unknown"}
+                    if valid_at is not None or known_at is not None:
+                        return versions.describe(connection, state, known)
+                    if graph.successor(connection, (state["revision_id"], None)):
+                        return self._read_at(connection, (state["revision_id"], None), historical=True)
             return self._read_at(connection, ref, historical, valid_at=valid_at, known_at=known_at)
 
     def links(self, memory_id, section_id=None, historical=False, limit=20):
@@ -805,7 +922,7 @@ class MemoryStore:
 
     def recall(self, query, limit=5, facets=None, strategy="best", adaptive=False,
                search_backend="exact", candidate_limit=64, search_stats=None, *, primary_only=False,
-               anchors=()):
+               anchors=(), permanent_ids=False):
         query = required_text(query, "Query")
         if not 1 <= limit <= 10:
             raise ValueError("Limit must be between 1 and 10.")
@@ -910,8 +1027,10 @@ class MemoryStore:
             def fetch(index):
                 return connection.execute(
                     """SELECT c.memory_id, c.section_id, c.cue_text, c.source,
-                              m.title, m.description, s.label, s.body, f.fact_key
+                              m.title, m.description, s.label, s.body, f.fact_key,
+                              n.memory_id AS identity_id, n.valid_from AS starts_at
                        FROM cues AS c JOIN memories AS m ON m.id = c.memory_id
+                       LEFT JOIN note_versions AS n ON n.revision_id = c.memory_id
                        LEFT JOIN fact_series AS f ON f.memory_id = c.memory_id
                        LEFT JOIN sections AS s ON s.id = c.section_id WHERE c.id = ?""",
                     (cue_ids[index],),
@@ -919,7 +1038,7 @@ class MemoryStore:
 
             matches = []
             seen_memories = set()
-            now = temporal.snapshot(connection)
+            now = versions.clock(connection)
             for group in order:
                 start = starts[group]
                 end = starts[group + 1] if group + 1 < len(starts) else len(cue_ids)
@@ -927,7 +1046,15 @@ class MemoryStore:
                 best = start if primary_only else end - 1 - int(np.argmax(scores[start:end, 0][::-1]))
                 row = fetch(start if strategy == "overall" else exact.get(group, best))
                 ref = (row["memory_id"], row["section_id"])
-                resolved = graph.current(connection, ref) if has_corrections else ref
+                if row["starts_at"] and row["starts_at"] > now:
+                    continue
+                if row["identity_id"] and ref[1] is None:
+                    state = versions.point(connection, row["identity_id"], now, now)
+                    if not state:
+                        continue
+                    resolved = (state["revision_id"], None)
+                else:
+                    resolved = graph.current(connection, ref) if has_corrections else ref
                 if resolved[0] in seen_memories:
                     continue
                 if row["fact_key"] and temporal.at(connection, ref[0], now, now) is None:
@@ -956,6 +1083,8 @@ class MemoryStore:
                     match.update(replacement, resolved_from=graph.ref_dict(ref))
                     if row["source"] is None:
                         match["matched_cue"] = replacement.get("section", replacement["title"])
+                if permanent_ids:
+                    match["memory_id"] = versions.root(connection, resolved[0])
                 if group in exact:
                     match["exact_nickname"] = True
                 elif strategy == "shortlist":
@@ -975,7 +1104,10 @@ class MemoryStore:
                         key = start if primary_only else start + int(np.argmax(scores[start:end, column]))
                         evidence = fetch(key)
                         evidence_ref = (evidence["memory_id"], evidence["section_id"])
-                        current_ref = graph.current(connection, evidence_ref) if has_corrections else evidence_ref
+                        if evidence["identity_id"] and evidence_ref[1] is None:
+                            current_ref = resolved
+                        else:
+                            current_ref = graph.current(connection, evidence_ref) if has_corrections else evidence_ref
                         section = evidence["label"]
                         excerpt = evidence["cue_text"] if evidence_ref[1] is not None else evidence["description"] or evidence["title"]
                         if current_ref != evidence_ref:

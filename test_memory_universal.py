@@ -26,9 +26,12 @@ class Entries(unittest.TestCase):
         root = self.save("Zine", "July")["memory_id"]
         editor = self.save("Jules", "Editor", part_of=root)["memory_id"]
         item = self.save("Proof", "Friday", part_of=editor, references=root)["memory_id"]
-        args = dict(edit_id=item, part_of=editor)
-        current = self.save("Proof", "Saturday", **args)["memory_id"]
-        self.assertEqual(self.save("Proof", "Saturday", **args)["status"], "already_corrected")
+        args = dict(edit_id=item, part_of=editor, expected_revision_id=item)
+        updated = self.save("Proof", "Saturday", **args)
+        current = updated["memory_id"]
+        self.assertEqual(item, current)
+        self.assertNotEqual(updated["revision_id"], current)
+        self.assertEqual(self.save("Proof", "Saturday", **args)["status"], "already_saved")
         self.assertEqual(self.save("Proof", "Saturday", edit_id=current)["status"], "already_saved")
         with self.assertRaises(ValueError):
             self.save("Proof", "Sunday", **args)
@@ -42,7 +45,7 @@ class Entries(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.save("Zine", "August", edit_id=root, part_of=current)
         self.assertEqual(store.read(root)["body"], "July")
-        self.assertEqual(len(read_database(self.path)["nodes"]), 4)
+        self.assertEqual(len(read_database(self.path)["nodes"]), 3)
 
     def test_parallel_save_and_invalid_link_rollback(self):
         with ThreadPoolExecutor(4) as pool:
@@ -55,9 +58,12 @@ class Entries(unittest.TestCase):
     def test_live_parent_stays_visible_after_many_corrections(self):
         parent = self.save("Project", "Archive")["memory_id"]
         first = current = self.save("Schedule", "Room 0", part_of=parent)["memory_id"]
+        revision = first
         for i in range(1, 101):
-            previous = current
-            current = self.save("Schedule", f"Room {i}", edit_id=current)["memory_id"]
+            previous = revision
+            change = self.save("Schedule", f"Room {i}", edit_id=current)
+            self.assertEqual(change["memory_id"], first)
+            revision = change["revision_id"]
         db = memory_db.MemoryStore(self.path)
         self.assertEqual(db.read(first)["body"], "Room 100")
         self.assertEqual(db.read(first, historical=True)["body"], "Room 0")
@@ -66,7 +72,9 @@ class Entries(unittest.TestCase):
         self.assertEqual(db.links(current, limit=1)["original_id"], first)
         self.assertFalse(links["truncated"])
         self.assertCountEqual([e["neighbor"]["memory_id"] for e in links["links"]], [previous, parent])
-        self.assertEqual(db.links(parent)["links"][0]["neighbor"]["memory_id"], current)
+        self.assertEqual(db.links(parent)["links"][0]["neighbor"]["memory_id"], revision)
+        self.assertEqual(db.read_entry(parent)["links"][0]["memory_id"], first)
+        self.assertEqual(db.read_entry(current)["previous_revision_id"], previous)
         self.assertEqual(db.read(previous, historical=True)["body"], "Room 99")
 
     def test_pending_requires_explicit_confirmation_and_never_leaks(self):

@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 import memory_time as temporal
+import memory_versions as versions
 
 
 ASSETS = Path(__file__).resolve().with_name("map_ui")
@@ -18,6 +19,7 @@ def snapshot(db):
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "memories" not in tables:
         raise ValueError("Expected a HashCue database with a memories table.")
+    now = versions.clock(db) if "note_versions" in tables else temporal.stamp(temporal.utc_now())
     nodes, edges = {}, []
     display = {}
 
@@ -51,10 +53,11 @@ def snapshot(db):
             node(f"p{row['id']}", row["name"], "person", description=row["role"].capitalize(),
                  created=row["created_at"], memory_id=mid, aliases=anchor.get("aliases", []))
     if {"fact_series", "fact_revisions"} <= tables:
-        now = temporal.snapshot(db)
+        now = versions.clock(db) if "note_versions" in tables else temporal.snapshot(db)
         for mid, key in db.execute("SELECT memory_id,fact_key FROM fact_series"):
             uid = f"m{mid}"
             item = nodes[uid]
+            subject = item["label"]
             owner = re.fullmatch(r"@person/(\d+)/(.+)", key)
             prop = owner[2] if owner else key
             prop_label = item["label"] if key.startswith("@memory/") else prop.replace(".", " ").replace("_", " ").capitalize()
@@ -63,7 +66,7 @@ def snapshot(db):
                 item["body"] = current and current["value"]
             else:
                 item.update(kind="fact", label=current["value"] if current else prop_label, description=prop_label)
-            item.update(key=key, current=current and current["revision_id"], revisions=[])
+            item.update(key=key, current=current and current["revision_id"], revisions=[], subject=subject)
             if owner:
                 edge(f"p{owner[1]}", uid, "property", prop_label)
         for row in db.execute("SELECT * FROM fact_revisions ORDER BY valid_from DESC,revision_id DESC"):
@@ -76,7 +79,8 @@ def snapshot(db):
                 continue
             if row["relation"] == "part_of" and nodes[b]["kind"] == "memory":
                 nodes[b]["kind"] = "collection"
-            edge(a, b, row["relation"], row["evidence"], link=row["id"],
+            edge(a, b, row["relation"], row["evidence"], link=row["id"], recorded_at=row["created_at"],
+                 valid_from=dict(row).get("valid_from"),
                  sourceSection=row["source_section_id"], targetSection=row["target_section_id"])
     if "pending_mentions" in tables:
         for row in db.execute("SELECT * FROM pending_mentions WHERE resolved_revision_id IS NULL"):
@@ -85,30 +89,69 @@ def snapshot(db):
             node(f"u{row['id']}", row["subject"], "pending", description=row["property_name"],
                  body=row["evidence"], candidates=json.loads(row["candidates"]), memory_id=mid,
                  status="pending", created=row["created_at"])
-    # Keep the stored endpoints for inspection. Live relationships follow edits,
-    # while citations and version edges still point at the exact original.
-    successors = {e["target"]: e["source"] for e in edges if e["relation"] == "supersedes"
-                  and e.get("targetSection") is None and e.get("sourceSection") is None}
-    resolved = {}
-    for uid, item in nodes.items():
+    # Reverse whole-note replacements into stable IDs. This also works on a
+    # pre-upgrade read-only file where the persisted version index is absent.
+    previous = {e["source"]: e["target"] for e in edges if e["relation"] == "supersedes"
+                and e.get("sourceSection") is None and e.get("targetSection") is None}
+    roots = {}
+    for uid in previous:
+        path, cursor = set(), uid
+        while cursor in previous and cursor not in roots:
+            if cursor in path:
+                raise ValueError("Cycle in the correction history.")
+            path.add(cursor)
+            cursor = previous[cursor]
+        roots.update(dict.fromkeys(path, roots.get(cursor, cursor)))
+    versions_by_id = {}
+    if "note_versions" in tables:
+        versions_by_id = {r["revision_id"]: dict(r) for r in db.execute("SELECT * FROM note_versions")}
+    groups = {}
+    for uid, item in list(nodes.items()):
         item.setdefault("status", "active")
-        if uid in successors:
-            item["status"] = "previous"
-            path, end = set(), uid
-            while end in successors and end not in resolved:
-                if end in path:
-                    raise ValueError("Cycle in the correction history.")
-                path.add(end)
-                end = successors[end]
-            resolved.update(dict.fromkeys(path, resolved.get(end, end)))
-            item["currentId"] = resolved[uid]
+        root_id = roots.get(uid, uid)
+        groups.setdefault(root_id, []).append(item)
+        if uid != root_id:
+            del nodes[uid]
+    for uid, group in groups.items():
+        node_data = nodes[uid]
+        mid = node_data["memory_id"]
+        if mid in versions_by_id:
+            node_data["created"] = versions_by_id[mid]["recorded_at"]
+        if len(group) == 1:
+            continue
+        states = []
+        for item in group:
+            rid = item["memory_id"]
+            states.append(dict(title=item["label"], body=item["body"], sections=item["sections"],
+                               description=item["description"], **versions_by_id.get(rid, dict(
+                                   revision_id=rid, recorded_at=item["created"], valid_from=item["created"]))))
+        states.sort(key=lambda v: (v["recorded_at"] or "", v["revision_id"]))
+        state = versions.point(db, mid, now, now) if mid in versions_by_id else states[-1]
+        if state:
+            latest = nodes[uid] if state["revision_id"] == mid else next(
+                v for v in group if v["memory_id"] == state["revision_id"])
+            node_data.update(label=latest["label"], body=latest["body"], sections=latest["sections"],
+                             description=latest["description"], current=state["revision_id"])
+        node_data["states"] = states
+        node_data["aliases"] = [a for v in group for a in v["aliases"]]
+    links = []
     for e in edges:
-        if e["relation"] in ("part_of", "references", "property"):
-            for side in ("source", "target"):
-                if e[side] in resolved:
-                    e["original" + side.title()] = e[side]
-                    e[side] = resolved[e[side]]
-    return dict(nodes=list(nodes.values()), edges=edges)
+        if e["relation"] == "supersedes" and not e.get("sourceSection"):
+            continue
+        if e["relation"] == "derived_from" and e["target"].startswith("m"):
+            e["targetRevision"] = int(e["target"][1:])
+        for side in ("source", "target"):
+            if e[side] in roots:
+                e["original" + side.title()] = e[side]
+                e[side] = roots[e[side]]
+        links.append(e)
+    if "state_links" in tables:
+        for r in db.execute("SELECT * FROM state_links"):
+            links.append(dict(source=display.get(r["source"], f"m{r['source']}"),
+                              target=display.get(r["target"], f"m{r['target']}"), relation="references",
+                              sourceRevision=r["source_revision"], targetRevision=r["target_revision"],
+                              valid_from=r["valid_from"], valid_until=r["valid_until"], recorded_at=r["recorded_at"]))
+    return dict(nodes=list(nodes.values()), edges=links, snapshot=now)
 
 
 def read_database(path):
