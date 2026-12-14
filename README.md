@@ -16,6 +16,39 @@ ollama pull qwen3.5:4b
 
 Say “Remember that my Eiffel Tower tickets are at 4 p.m.” Type `/new`, then ask “When are my tickets?”
 
+## Explore the memory map
+
+Run the fictional example, then open [the local map](http://127.0.0.1:8770/).
+
+    ./.venv/Scripts/python.exe -B memory_map.py --demo
+
+Stop with Ctrl+C. To inspect an existing HashCue file, replace the example
+path below with its location. The viewer opens SQLite read-only, with no
+schema changes or model calls. Refresh the browser to pick up new writes.
+
+    ./.venv/Scripts/python.exe -B memory_map.py --db memory.sqlite3
+
+Drag the background to pan, scroll to zoom, and drag nodes to rearrange
+them for this session. Press `/` to search and `F` to fit. Select a node for
+its content, connections and history. **Focus on node** isolates immediate
+neighbors. Use **List** to browse disconnected records.
+
+- `M-001` denotes memory ID 1, including a fact series. `P-001` denotes
+  person ID 1. `U-001` denotes unresolved observation ID 1.
+- A collection is a memory with incoming `part_of` links. Lines show
+  stored links and person-to-property IDs. Section links appear between
+  their parent records with section numbers on hover. The view retains
+  original endpoints and correction links. Proximity has no semantic meaning.
+- Example coordinates are curated. Real databases use a force-directed
+  layout. The graph draws up to 120 nodes at a time, prioritizing the
+  selected neighborhood. Search and List use the whole snapshot. Very
+  large stores can be slow because all text and revisions load into memory.
+
+For a standalone snapshot, append `--export my-map.html` with a new filename.
+**Keep private exports private.** The HTML embeds the database text,
+including prior revisions and unresolved reports. The local server only
+listens on loopback. Other local processes can access it while it runs.
+
 ## Connect an MCP client
 
 Use stdio with the absolute path to the virtual environment’s Python executable as the command and the absolute path to `memory_server.py` as its first argument. Add `--db` and a database path to choose where memories are saved.

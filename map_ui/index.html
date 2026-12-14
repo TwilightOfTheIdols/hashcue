@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Memory map · HashCue</title>
+<style>/* STYLE */</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36" width="32" height="32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3.2"><path d="M15 5 8 31M28 5 21 31M5 13h26M3 23h26"/><circle cx="13" cy="13" r="3" fill="currentColor"/><circle cx="23" cy="23" r="3" fill="currentColor"/></svg>HashCue</div>
+  <div class="pageName">Memory map</div>
+  <div id="finder">
+    <div class="search" data-icon="search"><input id="query" aria-label="Search memories" placeholder="Search memories…" autocomplete="off"><kbd>/</kbd></div>
+    <div id="suggest" hidden></div>
+  </div>
+  <div id="db" data-icon="db"></div>
+  <button id="help" class="icon" aria-label="Map controls" title="Map controls" data-icon="help"></button>
+</header>
+<main>
+  <div id="space">
+    <div id="toolbar">
+      <nav class="tool">
+        <button id="graphBtn" data-icon="graph" aria-pressed="true">Graph</button>
+        <button id="listBtn" data-icon="list" aria-pressed="false">List</button>
+      </nav>
+      <button id="unfocus" hidden data-icon="x" class="tool">Exit focus</button>
+      <button id="filter" class="tool" data-icon="filter" aria-expanded="false">Filters</button>
+      <div id="filters" hidden></div>
+    </div>
+    <svg id="canvas" aria-label="Memory connections" role="group">
+      <g id="world"><g id="edges"></g><g id="nodes"></g></g>
+    </svg>
+    <div id="list" hidden></div>
+    <div id="empty" hidden></div>
+    <div id="tip" hidden></div>
+    <footer>
+      <div id="legend"></div>
+      <div class="tool" id="zoom">
+        <button class="icon" aria-label="Zoom out" title="Zoom out" data-icon="minus" id="out"></button>
+        <button id="scale" title="Reset zoom">100%</button>
+        <button class="icon" aria-label="Zoom in" title="Zoom in" data-icon="plus" id="in"></button>
+        <button class="icon" aria-label="Fit graph" title="Fit graph (F)" data-icon="fit" id="fit"></button>
+      </div>
+    </footer>
+  </div>
+  <aside id="details" aria-label="Node details" hidden></aside>
+</main>
+<dialog id="guide">
+  <button class="icon" data-icon="x" id="dismiss" aria-label="Close"></button>
+  <h2>Explore the map</h2>
+  <p id="summary"></p>
+  <p>Drag the canvas to pan, drag a node to reposition it, and scroll or pinch to zoom. Select a node for its history and connections. Hover over a line to read its evidence.</p>
+  <p>Collections contain other memories. Lines come from stored links and person IDs. Pending observations stay separate. Positions are visual only.</p>
+  <p id="limit"></p>
+  <div class="shortcuts"><kbd>/</kbd> Search <kbd>F</kbd> Fit graph <kbd>Esc</kbd> Close</div>
+</dialog>
+<script type="application/json" id="data">/* DATA */</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>
