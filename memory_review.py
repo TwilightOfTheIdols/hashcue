@@ -1,47 +1,41 @@
 """Read-only candidate selection for proposed universal creations, under BEGIN IMMEDIATE."""
 from hashlib import sha256
 import json
-import re
+
+import numpy as np
 
 import memory_time as temporal
 import memory_versions as versions
-from memory_safety import identifiers
+from vector_index import record_keys
 
 
 # A prompt to compare records, never authorization to merge them.
-REVIEW_COSINE = 0.75
-ISOLATED_LEAD = 0.15
+REVIEW_COSINE = 0.60
 MAX_CANDIDATES = 3
-DAY = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
-
-
-def subject(title):
-    return " ".join(DAY.sub(" ", title).strip(" ·–—-:()[]").casefold().split())
 
 
 def suggestions(index, vector, proposal):
-    title, content = proposal["title"], proposal["content"]
-    stem = subject(title)
+    title = proposal["title"]
     for rid in reversed(index.by_title.get(index.title_key(title), ())):
         yield rid, "same title"
     if proposal["part_of"] is not None and proposal["valid_from"]:
-        yield proposal["part_of"], "parent"
-    for code in sorted(identifiers(title + "\n" + content)):
-        for rid in reversed(index.by_code.get(code, ())):
-            yield rid, "shared code"
-    if stem and DAY.search(title):
-        for rid in reversed(index.by_title.get(stem, ())):
-            yield rid, "same subject"
-    for rid in index.similar(vector, REVIEW_COSINE, lead=ISOLATED_LEAD):
-        yield rid, "similar text"
+        yield proposal["part_of"], "dated parent"
+
+    # A shared code qualifies a record, but never decides its rank.
+    scores = index.scores(vector)
+    codes, day = record_keys(title, title + "\n" + proposal["content"])
+    shared = {i for code in codes for i in index.by_code.get(code, ())}
+    eligible = shared.union(np.flatnonzero(scores >= REVIEW_COSINE))
+    for i in sorted(eligible, key=lambda i: (-scores[i], index.records[i][1])):
+        # Independent log entries need both a different day and different codes.
+        if day and not proposal["valid_from"] and i not in shared and index.numbered_days.get(i, day) != day:
+            continue
+        yield index.records[i][0], "shared code" if i in shared else "similar text"
 
 
 def candidates(db, index, vector, proposal):
     """Use current states only. A historical cue must not outrank the current snapshot."""
     now = versions.clock(db)
-    title = proposal["title"]
-    dates = set(DAY.findall(title))
-    stem = subject(title)
     seen = set()
     result = []
     for rid, reason in suggestions(index, vector, proposal):
@@ -49,12 +43,8 @@ def candidates(db, index, vector, proposal):
         if mid in seen:
             continue
         series = temporal.series_key(db, mid)
-        if reason == "parent":
-            # A dated child of a timeline with the same subject is often a
-            # new state accidentally filed as an independent memory.
-            if not series or not series.startswith("@memory/"):
-                continue
-            reason = "dated parent"
+        if reason == "dated parent" and not (series or "").startswith("@memory/"):
+            continue
         if db.execute("SELECT status FROM memories WHERE id=?", (mid,)).fetchone()[0] != "active":
             continue
         state = versions.point(db, mid, now, now)
@@ -62,16 +52,7 @@ def candidates(db, index, vector, proposal):
             state = versions.point(db, mid, proposal["valid_from"], now)
         if not state or (not series and state["revision_id"] != rid):
             continue
-        if reason == "dated parent" and (not stem or subject(state["title"]) != stem):
-            continue
         seen.add(mid)
-        # Different dated occurrences of the same journal are independent.
-        # A shared literal code or an explicit timeline still warrants review.
-        other_dates = set(DAY.findall(state["title"]))
-        if (not series and not proposal["valid_from"] and reason == "similar text"
-                and dates and other_dates and dates.isdisjoint(other_dates)
-                and stem == subject(state["title"])):
-            continue
         item = dict(memory_id=mid, revision_id=state["revision_id"], title=state["title"][:120],
                     reason=reason)
         body = state["body"] or ""

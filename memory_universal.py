@@ -2,13 +2,11 @@
 import memory_graph as graph
 
 GUIDE = (
-    "Use remember for any subject, recall to find IDs, and read to verify content and links. "
-    "For edits, recall and read first, then pass edit_id and complete updated content. "
-    "Reuse the same edit_id and title for every change on a dated timeline, with valid_from. "
-    "On needs_review read likely matches. For a repeat use the existing ID and stop. "
-    "For a change edit that ID. Separate events or subjects may sound similar. "
-    "Only retry with separate_token when distinct. Ask if unsure. "
-    "For links, recall the parent first. Never guess an ID. Pending items are unconfirmed."
+    "Use recall to find IDs and read to verify. Never guess IDs. Pending means unconfirmed. "
+    "To edit, use remember with edit_id, expected_revision_id and the complete new content. "
+    "Omit valid_from unless given an effective date. Keep a dated timeline's title. "
+    "On needs_review read likely matches. Reuse repeats, edit changes, retry distinct records "
+    "unchanged with separate_token. Ask if unsure."
 )
 
 

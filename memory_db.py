@@ -352,13 +352,10 @@ class MemoryStore:
             with closing(self.connect()) as db:
                 status = universal.state(db, edit_id)
                 key = temporal.series_key(db, edit_id)
-                canonical = versions.root(db, edit_id)
                 if status == "active" and key is None:
                     universal.editable(db, edit_id)
-                    sections = db.execute("SELECT 1 FROM sections WHERE memory_id=?", (edit_id,)).fetchone()
-            if status == "active" and key is None:
-                if sections:
-                    raise ValueError("Use the section editor for a memory with sections.")
+                    if db.execute("SELECT 1 FROM sections WHERE memory_id=?", (edit_id,)).fetchone():
+                        raise ValueError("Use the section editor for a memory with sections.")
             if key and key.startswith("@person/"):
                 raise ValueError("Use the person resolver for managed observations.")
         text = title if start and edit_id is None else f"{title}\n{content}"
@@ -376,9 +373,8 @@ class MemoryStore:
                     versions.bind(db, mid, rev, references, references_revision, state_only, link_until, written)
                 # A retry may acknowledge an identical write, but a stale client
                 # must never be able to change a link through the retry path.
-                if (outcome == "already_saved" and expected_revision_id not in (None, rid)
-                        and db.total_changes != before):
-                    raise ValueError("The memory changed. Read the current revision before editing.")
+                if outcome == "already_saved" and db.total_changes != before:
+                    versions.check_revision(rev, expected_revision_id)
                 return dict(status=outcome, memory_id=mid, revision_id=rid, title=title,
                             valid_from=rev["valid_from"], recorded_at=rev["recorded_at"])
 
@@ -440,9 +436,9 @@ class MemoryStore:
                     db.execute("INSERT INTO cues(memory_id,cue_text,vector) VALUES (?,?,?)",
                                (mid, text, encode_vector(vector)))
                     status = "confirmed"
-                elif row["status"]=="active" and not key:
+                elif row["status"] == "active" and not key:
                     universal.editable(db, mid)
-                    versions.ensure(db, mid)
+                    canonical = versions.ensure(db, mid)["memory_id"]
                     latest = versions.latest(db, canonical)
                     now = versions.clock(db)
                     active = versions.point(db, canonical, start or now, now)
@@ -450,8 +446,7 @@ class MemoryStore:
                             and (not start or active["valid_from"] == start)
                             and (not corrects_id or active["corrects_id"] == corrects_id)):
                         return finish(canonical, active, "already_saved")
-                    if expected_revision_id is not None and (not active or active["revision_id"] != expected_revision_id):
-                        raise ValueError("The memory changed. Read the current revision before editing.")
+                    versions.check_revision(active, expected_revision_id)
                     if mid != canonical and mid != latest["revision_id"]:
                         raise ValueError("Stale revision. Read the permanent memory ID before editing.")
                     if corrects_id is not None:
@@ -472,13 +467,10 @@ class MemoryStore:
                     raise ValueError("Read the current memory and preserve the timeline title.")
             if start or key:
                 now = versions.clock(db)
-                if expected_revision_id is not None:
+                if not start or expected_revision_id is not None:
                     active = temporal.at(db, mid, start or now, now)
-                    if not active or active["revision_id"] != expected_revision_id:
-                        raise ValueError("The memory changed. Read the current revision before editing.")
-                if not start:
-                    active = temporal.at(db, mid, now, now)
-                    if active and active["value"] == content:
+                    versions.check_revision(active, expected_revision_id)
+                    if not start and active and active["value"] == content:
                         return finish(mid, active, "already_saved")
                 revision = temporal.append(db, mid, content, start or now, None, content, corrects_id)
                 return finish(mid, revision, revision["status"])
@@ -497,23 +489,15 @@ class MemoryStore:
             when = temporal.instant(valid_at, "valid_at") if valid_at is not None else known
             key = temporal.series_key(db, mid)
             if historical and revision_id is None:
-                if key:
-                    first = db.execute("""SELECT revision_id FROM fact_revisions WHERE memory_id=?
-                                          AND recorded_at<=? ORDER BY recorded_at LIMIT 1""", (mid, known)).fetchone()
-                    if not first:
-                        return {"status": "unknown"}
-                    revision_id = first[0]
-                else:
-                    revision_id = memory_id
+                revision_id = versions.original(db, mid, known) if key else memory_id
             row = versions.point(db, mid, when, known, revision_id)
             if row and not row["recorded_at"] and (valid_at is not None or known_at is not None):
                 return {"status": "unknown"}
             if not row:
                 if history and revision_id is None:
-                    first = db.execute("""SELECT revision_id FROM entry_versions WHERE memory_id=?
-                                          AND recorded_at<=? ORDER BY recorded_at LIMIT 1""", (mid, known)).fetchone()
+                    first = versions.original(db, mid, known)
                     if first:
-                        original = versions.point(db, mid, when, known, first[0])
+                        original = versions.point(db, mid, when, known, first)
                         return {"status": "unknown", "memory_id": mid,
                                 "history": versions.describe(db, original, known, True)["history"]}
                 return {"status": "unknown"}

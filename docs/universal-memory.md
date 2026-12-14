@@ -34,9 +34,27 @@ In universal mode, a proposed new memory automatically checks for related active
 
 For example, saving "Jude piano lesson" may bring up "June's piano lesson" with the same teacher and time. Once the caller verifies these are two siblings, it can resend Jude's original proposal with the returned token. The token is an acknowledgement bound to the proposal, link arguments and returned candidate revisions. It is not a permission credential. A changed proposal or candidate can trigger a new review. Exact retries remain idempotent. Explicit edits, pending entries and confirmations retain their existing paths.
 
-The check reuses the proposed index vector and runs under the SQLite write lock. The local index refreshes incrementally from committed primary cues. It checks literal codes, normalized titles and dated subjects, then uses whole-vector cosine scores of at least 0.75. If there are no hits above that cutoff, a score of at least 0.60 can qualify when it beats the runner-up by 0.15 or more. These are review heuristics. No score merges or overwrites anything. The index scans vectors in memory at each creation. Its memory and scan costs grow with the number of indexed revisions. Different ISO dates on otherwise matching journal titles usually skip the prompt, unless there is stronger evidence such as a shared code or a timeline. Older duplicates are left in place.
+The check reuses the proposed vector. Normalized title matches and an explicitly linked parent timeline on a dated write get first consideration. A shared alphanumeric code or a cosine score of at least 0.60 qualifies other candidates. They compete on cosine, with title breaking ties. Ordinary numbered entries skip similarity-only matches when both titles have different ISO dates and the records have disjoint codes. This can miss a booking that changes both its date and its code. The check never merges or overwrites records. It scans the in-memory vectors of indexed revisions under the SQLite write lock.
 
-### Write review trials
+### Simpler write review
+
+Compared with [the previous trial](transfer-evaluation.md) at `980c7c2`, using the same Qwen3 0.6B embeddings. A hit means the intended ID appeared among the three suggestions. An interruption means a separate write required review. Each proposal ran in isolation.
+
+| Synthetic test | Hits before → after | Interruptions before → after |
+| --- | --- | --- |
+| 48 records | 7 → 20 of 24 | 4 → 7 of 16 |
+| 1,048 records | 4 → 20 of 24 | 4 → 7 of 16 |
+| 1,048 in reverse | 7 → 20 of 24 | 4 → 7 of 16 |
+| Fresh pairs with 3,000 background records | 5 → 7 of 12 | 4 → 5 of 12 |
+| Older repeat and edit trial | 40 → 40 of 40 | 19 → 19 of 20 |
+
+Run `python transfer_run.py --shuffles 12` and `python write_review_trial.py`. Shared-code hits across the 12 permutations rose from 18/36 to 36/36. Complete retrieval stayed at 25/30 in the larger transfer archive. Removing all journal handling interrupted 358/365 daily writes. The narrower rule interrupted 2/365, compared with zero originally.
+
+The earlier cases informed the design. For a fresh check, use the first two fields of each [paired probe](paired-probes.psv) as an archive entry in file order, followed by `embedding_trials.documents()[0]`. Pass the middle pair to `transfer_run.condition` as a proposed update targeting that row and the last pair as an independent proposal. The added hits were the volunteer handoff and the printer retry limit. The added interruption was a second weekly nest count.
+
+Two new GPT-6-Luna participants edited and read a copy of the prior handoff's build snapshot. All five edit outcomes and eight reader answers passed again. The editor used 17 calls instead of 28, with zero rejected calls or unintended backdates versus four and three previously. All five edits supplied the expected revision and omitted the effective date. The reader checked the active float record but did not inspect the pending queue. A replay verified stored contents, links and history. This single handoff tests the shorter instructions and edit path. It cannot establish an agent success rate or isolate the effect of candidate ranking.
+
+### Earlier write review trials
 
 - A fresh Luna participant tried four saves directly through MCP on a seeded synthetic archive. It reused the kayak, appended York to the Durham timeline, saved Jude separately from June, and saved an eye exam immediately. The resulting database had five memories and two home revisions. The three review responses cost 102–120 tokens each in compact JSON. This is a single trial.
 - Replaying the original year's proposals against their original predecessors flagged both dated children of the home entry and the duplicate kayak. Two independent scripted imports also prompted for review. To preserve the original history for this diagnostic, the replay deliberately acknowledged the separate writes. The simulation importer knows which headings and events are separate and now handles those prompts explicitly.

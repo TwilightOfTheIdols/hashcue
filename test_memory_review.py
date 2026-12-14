@@ -112,7 +112,7 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_journal_item(self.store, "Day one", "Changed", topic)
 
-    def test_moderate_score_needs_a_clear_lead(self):
+    def test_moderate_matches_survive_competition(self):
         self.embed.side_effect = lambda texts: [[1, 0, 0] if t.startswith("A") else [0, 1, 0] for t in texts]
         first = self.save("Atlas", "Project")
         self.save("Beta", "Other")
@@ -120,7 +120,24 @@ class ReviewTests(unittest.TestCase):
             match = self.save("Change", "Updated")
         self.assertEqual(match["candidates"][0]["memory_id"], first["memory_id"])
         with patch("memory_db.embed", return_value=[[.65, .65, .4]]):
+            review = self.save("Note", "Ambiguous")
+            self.assertEqual([r["title"] for r in review["candidates"]], ["Atlas", "Beta"])
+        with patch("memory_db.embed", return_value=[[.5, .5, .7]]):
             self.assertEqual(self.save("Note", "Separate")["status"], "saved")
+
+    def test_date_change_alone_does_not_hide_a_move(self):
+        first = self.save("Rehearsal 2027-01-01", "Main hall")
+        review = self.save("Rehearsal 2027-01-08", "Rescheduled in the main hall")
+        self.assertEqual(review["candidates"][0]["memory_id"], first["memory_id"])
+
+    def test_code_collisions_rank_by_similarity_then_title(self):
+        first = self.save("Stage", "Cue PX-58")
+        for title in ("Other D", "Other A", "Other C", "Other B"):
+            token = self.save(title, "PX-58")["separate_token"]
+            self.save(title, "PX-58", separate_token=token)
+        hits = self.save("Lights", "PX-58")["candidates"]
+        self.assertEqual(hits[0]["memory_id"], first["memory_id"])
+        self.assertEqual([hit["title"] for hit in hits[1:]], ["Other A", "Other B"])
 
     def test_future_pending_and_explicit_edits(self):
         self.save("Rumour", "Kite", pending=True)

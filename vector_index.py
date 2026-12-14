@@ -10,6 +10,13 @@ import numpy as np
 from memory_safety import identifiers
 
 
+def record_keys(title, text):
+    """Only a record with a reference code can qualify as a numbered daily entry."""
+    codes = {key for key in identifiers(text) if any(c.isalpha() for c in key)}
+    day = re.search(r"\b\d{4}-\d{2}-\d{2}\b", title)
+    return codes, day[0] if codes and day else None
+
+
 class DuplicateIndex:
     """Incremental primary vectors, refreshed only under SQLite's write lock."""
 
@@ -18,6 +25,7 @@ class DuplicateIndex:
         self.records = []
         self.by_title = defaultdict(list)
         self.by_code = defaultdict(list)
+        self.numbered_days = {}
         self.matrix = None
         self.through = 0
 
@@ -53,9 +61,11 @@ class DuplicateIndex:
             self.records.append((memory_id, title))
             self.by_title[self.title_key(title)].append(memory_id)
             if self.universal:
-                for code in identifiers(cue):
-                    if any(c.isalpha() for c in code):
-                        self.by_code[code].append(memory_id)
+                codes, day = record_keys(title, cue)
+                for code in codes:
+                    self.by_code[code].append(n)
+                if day:
+                    self.numbered_days[n] = day
             self.through = cue_id
 
     def scores(self, query):
@@ -71,18 +81,6 @@ class DuplicateIndex:
         scores = self.scores(query)
         order = np.argsort(-scores, kind="stable")[:3]
         return [(float(scores[i]), *self.records[i]) for i in order]
-
-    def similar(self, query, minimum, *, lead):
-        """Include a weaker match only if its score stands out from the runner-up."""
-        scores = self.scores(query)
-        hits = np.flatnonzero(scores >= minimum)
-        if not len(hits) and len(scores) >= 2:
-            first = scores.argmax()
-            if scores[first] >= minimum - lead and scores[first] - np.partition(scores, -2)[-2] >= lead:
-                yield self.records[first][0]
-            return
-        for i in hits[np.argsort(-scores[hits], kind="stable")]:
-            yield self.records[i][0]
 
 
 def cue_words(text):

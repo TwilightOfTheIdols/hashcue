@@ -158,7 +158,7 @@ def register_universal(server, store, read_only):
                  corrects_id: int | None = None, expected_revision_id: int | None = None,
                  references_revision: int | None = None, state_only: bool = False,
                  link_until: str | None = None, separate_token: str | None = None) -> dict[str, Any]:
-        """Save one memory. needs_review means nothing saved. Read candidates before deciding. Only retry unchanged with separate_token for a distinct record. For changes use edit_id and expected_revision_id. valid_from schedules a state, corrects_id replaces a mistaken dated state. part_of and references are live IDs. references_revision pins the target, state_only limits the reference to this source revision, link_until is exclusive. Pending entries have no links. Confirm with edit_id and unchanged content only on request."""
+        """Save one memory. Omit valid_from for ordinary edits. Use it for an explicit effective date. corrects_id fixes a mistaken dated state. part_of and references are live IDs. references_revision pins the target, state_only limits the reference to this revision, link_until is exclusive. Pending entries have no links. Confirm with edit_id and unchanged content only on request. needs_review means nothing saved."""
         return store.save_entry(title, content, edit_id=edit_id, part_of=part_of, references=references,
                                 pending=pending, valid_from=valid_from, corrects_id=corrects_id,
                                 expected_revision_id=expected_revision_id, references_revision=references_revision,

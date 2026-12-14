@@ -156,6 +156,17 @@ def matching_title(db, title, status, *, include_managed=False):
     return list((upcoming | current).values())
 
 
+def check_revision(active, expected):
+    if expected is not None and (not active or active["revision_id"] != expected):
+        raise ValueError("The memory changed. Read the current revision before editing.")
+
+
+def original(db, mid, known):
+    first = db.execute("""SELECT revision_id FROM entry_versions WHERE memory_id=? AND recorded_at<=?
+                          ORDER BY recorded_at LIMIT 1""", (mid, known)).fetchone()
+    return first[0] if first else None
+
+
 def describe(db, row, known, history=False):
     mid, rid = row["memory_id"], row["revision_id"]
     args = (mid, known)
@@ -167,9 +178,7 @@ def describe(db, row, known, history=False):
             out[key + "_revision_id"] = adjacent["revision_id"]
             if key=="next" and (not row["valid_until"] or adjacent["valid_from"]<row["valid_until"]):
                 out["valid_until"] = adjacent["valid_from"]
-    first = db.execute("""SELECT revision_id FROM entry_versions WHERE memory_id=? AND recorded_at<=?
-                          ORDER BY recorded_at LIMIT 1""", (mid, known)).fetchone()
-    out["original_revision_id"] = first[0] if first else rid
+    out["original_revision_id"] = original(db, mid, known) or rid
     if history:
         entries = db.execute("""SELECT revision_id,valid_from,valid_until,recorded_at,corrects_id
             FROM entry_versions WHERE memory_id=? AND recorded_at<=? ORDER BY recorded_at""",
