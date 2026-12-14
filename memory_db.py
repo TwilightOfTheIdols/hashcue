@@ -10,6 +10,7 @@ import numpy as np
 import memory_graph as graph
 import memory_people as people
 import memory_time as temporal
+import memory_universal as universal
 from memory_safety import identifiers
 from ollama_local import EMBEDDING_MODEL, embed
 from vector_index import AliasLookup, CandidateSearch, DuplicateIndex
@@ -159,6 +160,7 @@ class MemoryStore:
             ).fetchone()[0]
             if saved_model != EMBEDDING_MODEL:
                 raise ValueError(f"This database was indexed with {saved_model}.")
+            universal.migrate(connection)
 
     def connect(self):
         connection = sqlite3.connect(self.path)
@@ -169,8 +171,8 @@ class MemoryStore:
     def record_fact(self, fact_key, value, valid_from, evidence, *, valid_until=None, corrects_id=None):
         """Index the stable subject once. Changing values live only in the revision log."""
         key = temporal.key_for(fact_key)
-        if key.startswith("@person/"):
-            raise ValueError("Use record_observation to update a person's timeline.")
+        if key.startswith(("@person/", "@memory/")):
+            raise ValueError("Use the original observation or memory interface for this timeline.")
         value = required_text(value, "Value")
         evidence = required_text(evidence, "Evidence")
         start, end = temporal.interval(valid_from, valid_until)
@@ -239,6 +241,7 @@ class MemoryStore:
             title = f"{person['name'] if person else name.title()} {property_name.replace('.', ' ')}"
             needs_vector = (person or new) and not lookup(db, person)
         vector = unit_vector(embed([title])[0]) if needs_vector else None
+        identity_vector = unit_vector(embed([name.title()])[0]) if new else None
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             person, candidates, new = identify(db)
@@ -259,13 +262,19 @@ class MemoryStore:
                 if previous:
                     return previous
             if new:
+                if identity_vector is None:
+                    raise ValueError("Identity changed during this write. Retry the observation.")
                 person = db.execute(
                     """INSERT INTO people(name,first_name,normalized,role,created_at)
                        VALUES (?,?,?,?,?) RETURNING *""",
                     (name.title(), name.split()[0], name, roles[0] if roles else "", temporal.snapshot(db)),
                 ).fetchone()
             if not person:
-                return people.pending(db, args, candidates)
+                receipt = people.pending(db, args, candidates)
+                pending = db.execute("SELECT * FROM pending_mentions WHERE id=?",
+                                     (receipt["observation_id"],)).fetchone()
+                universal.bind_pending(db, pending)
+                return receipt
             key = people.fact_key(person, property_name)
             series = lookup(db, person)
             if series:
@@ -278,8 +287,16 @@ class MemoryStore:
             result = temporal.append(db, memory_id, value, start, None, evidence, None)
             if new:
                 # Tie visibility to the actual revision, even under a coarse or backwards clock.
-                db.execute("UPDATE people SET created_at=? WHERE id=?", (result["recorded_at"], person["id"]))
+                anchor, _ = insert_record(db, person["name"], [], None, person["role"] or person["name"],
+                                          [person["name"]], [identity_vector])
+                db.execute("UPDATE people SET memory_id=?,created_at=? WHERE id=?",
+                           (anchor, result["recorded_at"], person["id"]))
+                db.execute("UPDATE memories SET created_at=? WHERE id=?", (result["recorded_at"], anchor))
+            else:
+                anchor = person["memory_id"]
+            graph.add(db, (anchor, None), "references", (memory_id, None), property_name)
             if observation_id is not None:
+                db.execute("UPDATE memories SET status='retracted' WHERE id=?", (row["memory_id"],))
                 db.execute("UPDATE pending_mentions SET resolved_revision_id=?, clarification=? WHERE id=?",
                            (result["revision_id"], clarification, observation_id))
             return {"name": person["name"], "role": person["role"], "property_name": property_name, **result}
@@ -303,6 +320,111 @@ class MemoryStore:
             raise ValueError("Unknown pending observation.")
         return self.record_observation(subject, row["property_name"], row["value"], row["valid_from"],
                                        row["evidence"], observation_id=observation_id, clarification=clarification)
+
+    def save_entry(self, title, content, *, edit_id=None, part_of=None, references=None,
+                   pending=False, valid_from=None, corrects_id=None):
+        """Atomic title, content and links. Only an explicit edit may replace a record."""
+        title = required_text(title, "Title")
+        content = required_text(content, "Content")
+        start = temporal.instant(valid_from, "valid_from") if valid_from is not None else None
+        if pending and any(v is not None for v in (edit_id, part_of, references, start, corrects_id)):
+            raise ValueError("Pending memories must be unlinked. Confirm the content before linking.")
+        if corrects_id is not None and (edit_id is None or not start):
+            if edit_id is None and not start:
+                raise ValueError("For an ordinary correction, retry with edit_id set to the memory_id you read. "
+                                 "Omit corrects_id. Only dated changes use revision IDs.")
+            raise ValueError("Fix a dated revision with edit_id, valid_from and corrects_id.")
+        key = None
+        if edit_id is not None:
+            with closing(self.connect()) as db:
+                status = universal.state(db, edit_id)
+                key = temporal.series_key(db, edit_id)
+            if status == "active" and key is None:
+                if start:
+                    raise ValueError("An ordinary note has no timeline. Create a separate dated entry.")
+                if not self.read(edit_id).get("body"):
+                    raise ValueError("Use the section editor for a section-only memory.")
+                result = self.correct((edit_id, None), title, None, content, body=content,
+                                      part_of=part_of, references=references, reuse_identical=True)
+                return {k: result[k] for k in ("status", "memory_id", "title")}
+            if key and (key.startswith("@person/") or not start):
+                raise ValueError("Use the person resolver for managed observations. Dated changes need valid_from.")
+        text = title if start else f"{title}\n{content}"
+        vector = None if pending or key else unit_vector(embed([text])[0])
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if edit_id is None:
+                same = db.execute("""SELECT id,title,body FROM memories WHERE title=? COLLATE NOCASE AND status=?
+                                   AND NOT EXISTS (SELECT 1 FROM pending_mentions WHERE memory_id=memories.id)
+                                   AND NOT EXISTS (SELECT 1 FROM people WHERE memory_id=memories.id)
+                                   AND NOT EXISTS (SELECT 1 FROM memory_links WHERE relation='supersedes'
+                                                   AND target_memory_id=memories.id AND target_section_id IS NULL)""",
+                                  (title, "pending" if pending else "active")).fetchall()
+                if pending:
+                    mid = next((r["id"] for r in same if r["body"] == content), None)
+                    if not mid:
+                        mid = db.execute("INSERT INTO memories(title,body,status) VALUES (?,?,'pending')",
+                                         (title, content)).lastrowid
+                    return {"status": "pending", "memory_id": mid, "title": title}
+                held = db.execute("""SELECT id FROM memories WHERE title=? COLLATE NOCASE
+                                     AND status='pending' AND body=?""", (title, content)).fetchone()
+                if held:
+                    return {"status": "needs_review", "memory_id": held["id"],
+                            "message": "Already pending. Confirm with edit_id only after clarification."}
+                if same:
+                    if len(same) != 1:
+                        raise ValueError("Several memories share that title. Read before editing.")
+                    old = same[0]
+                    mid = old["id"]
+                    series = temporal.series_key(db, mid)
+                    if not series and not start and old["body"] == content:
+                        universal.connect(db, mid, part_of, references, content)
+                        return {"status": "already_saved", "memory_id": mid, "title": old["title"]}
+                    if series and start:
+                        revision = temporal.at(db, mid, start, temporal.snapshot(db))
+                        if revision and revision["valid_from"] == start and revision["value"] == content:
+                            universal.connect(db, mid, part_of, references, content)
+                            return {"status": "already_saved", "memory_id": mid, "title": old["title"]}
+                    return {"status": "needs_review", "memory_id": mid,
+                            "message": "Title exists. Read it before using edit_id or choose a distinct title."}
+                mid, _ = insert_record(db, title, [], None, None if start else content, [text], [vector])
+                if start:
+                    db.execute("INSERT INTO fact_series VALUES (?,?)", (mid, f"@memory/{mid}"))
+                status = "saved"
+            else:
+                mid = edit_id
+                row = db.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+                if row["status"] == "pending":
+                    if db.execute("SELECT 1 FROM pending_mentions WHERE memory_id=?", (mid,)).fetchone():
+                        raise ValueError("Use resolve_observation for this identity clarification.")
+                    if (title, content) != (row["title"], row["body"]) or start:
+                        raise ValueError("Confirm a pending memory with its exact title and content.")
+                    if db.execute("""SELECT 1 FROM memories WHERE title=? COLLATE NOCASE AND status='active'
+                                     AND NOT EXISTS (SELECT 1 FROM memory_links WHERE relation='supersedes'
+                                         AND target_memory_id=memories.id AND target_section_id IS NULL)""",
+                                  (title,)).fetchone():
+                        raise ValueError("A current memory already has this title. Review it before confirming.")
+                    db.execute("UPDATE memories SET status='active' WHERE id=?", (mid,))
+                    db.execute("INSERT INTO cues(memory_id,cue_text,vector) VALUES (?,?,?)",
+                               (mid, text, encode_vector(vector)))
+                    status = "confirmed"
+                elif row["status"] != "active" or not key or row["title"] != title:
+                    raise ValueError("Read the current memory and preserve the timeline title.")
+            receipt = {"memory_id": mid, "title": title, "status": status}
+            if start:
+                revision = temporal.append(db, mid, content, start, None, content, corrects_id)
+                receipt.update(status=revision["status"], revision_id=revision["revision_id"])
+            universal.connect(db, mid, part_of, references, content)
+            return receipt
+
+    def pending_entries(self, after_id=0, limit=20):
+        if after_id < 0 or not 1 <= limit <= 100:
+            raise ValueError("Use a nonnegative after_id and a limit of 1-100.")
+        with closing(self.connect()) as db:
+            rows = db.execute("""SELECT id AS memory_id,title,body AS content,status FROM memories
+                                 WHERE status='pending' AND id>? ORDER BY id LIMIT ?""",
+                              (after_id, limit + 1)).fetchall()
+        return {"pending": [dict(r) for r in rows[:limit]], "more": len(rows) > limit}
 
     def remember(self, title, sections=None, save_if_similar=False, *, description=None, body=None,
                  require_distinction=False, distinct_from_memory_id=None, distinction=None):
@@ -351,6 +473,7 @@ class MemoryStore:
         cue = required_text(cue, "Cue")
         source = required_text(source, "Source")
         with closing(self.connect()) as connection:
+            universal.active(connection, memory_id)
             graph.describe(connection, (memory_id, section_id))
 
         vector = encode_vector(unit_vector(embed([cue])[0]))
@@ -368,19 +491,23 @@ class MemoryStore:
         evidence = required_text(evidence, "Evidence")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
+            universal.active(connection, source[0])
+            universal.active(connection, target[0])
             graph.describe(connection, source)
             graph.describe(connection, target)
             if relation == "derived_from" and temporal.series_key(connection, target[0]):
                 raise ValueError("A changing fact is a live subject. Cite a dated note or use references.")
             return graph.add(connection, source, relation, target, evidence)
 
-    def correct(self, previous, title, sections, evidence, *, description=None, body=None):
+    def correct(self, previous, title, sections, evidence, *, description=None, body=None,
+                part_of=None, references=None, reuse_identical=False):
         evidence = required_text(evidence, "Evidence")
         if previous[1] is not None and (body is not None or len(sections or {}) != 1):
             raise ValueError("A section correction must provide exactly one replacement section.")
         carry_sections = previous[1] is None and sections is None
         with closing(self.connect()) as connection:
             connection.execute("BEGIN")
+            universal.editable(connection, previous[0])
             if temporal.series_key(connection, previous[0]):
                 raise ValueError("Use record_fact for changes or corrections to a dated fact.")
             original = self._read_at(connection, previous, historical=True)
@@ -421,10 +548,17 @@ class MemoryStore:
                         or saved.get("description") != description
                         or normalized_sections(existing_sections) != normalized_sections(cleaned)):
                     raise ValueError("This version already has a correction. Read the current version before editing.")
+                if reuse_identical:
+                    if graph.current(connection, previous) != replacement:
+                        raise ValueError("This correction has been replaced. Read the current version.")
+                    universal.connect(connection, replacement[0], part_of, references, evidence)
                 return {"status": "already_corrected", "correction": dict(existing),
                         **self._read_at(connection, previous, historical=False)}
             if graph.current(connection, previous) != previous:
                 raise ValueError("This record has been replaced. Read the current version before editing.")
+            if reuse_identical and original["title"] == title and original.get("body") == body:
+                universal.connect(connection, previous[0], part_of, references, evidence)
+                return {"status": "already_saved", **self._read_at(connection, previous, historical=False)}
             if previous[1] is not None:
                 # Resolve siblings under the write lock, including earlier edits
                 # that now live under a different memory ID.
@@ -439,6 +573,7 @@ class MemoryStore:
             memory_id, section_ids = insert_record(connection, title, cleaned, description, body, texts, vectors)
             replacement = (memory_id, section_ids[0] if previous[1] is not None else None)
             link = graph.add(connection, replacement, "supersedes", previous, evidence)
+            universal.connect(connection, memory_id, part_of, references, evidence)
             return {"status": "corrected", "correction": link,
                     **self._read_at(connection, previous, historical=False)}
 
@@ -488,6 +623,7 @@ class MemoryStore:
         ref = (memory_id, section_id)
         with closing(self.connect()) as connection:
             connection.execute("BEGIN")
+            universal.active(connection, memory_id)
             graph.describe(connection, ref)
             return self._read_at(connection, ref, historical, valid_at=valid_at, known_at=known_at)
 
@@ -497,9 +633,17 @@ class MemoryStore:
         ref = (memory_id, section_id)
         with closing(self.connect()) as connection:
             connection.execute("BEGIN")
+            universal.active(connection, memory_id)
             graph.describe(connection, ref)
             links = []
+            current = ref if historical else graph.current(connection, ref)
             for edge, direction, neighbor in graph.neighbors(connection, ref, historical):
+                # Inherit live relationships, but only show the immediate version
+                # edge. Otherwise a long edit history crowds out the parent.
+                if (not historical and edge["relation"] == "supersedes"
+                        and edge["source_section_id"] is None
+                        and (direction == "incoming" or edge["source_memory_id"] != current[0])):
+                    continue
                 if len(links) == limit:
                     return {"links": links, "truncated": True}
                 result = graph.describe(connection, neighbor)
@@ -579,8 +723,8 @@ class MemoryStore:
         wanted = [anchor for anchor in anchors if anchor in identifiers(anchor)]
         if not wanted:
             return set()
-        # Records and sections are immutable. Corrections append a new record.
-        version = connection.execute("SELECT max(id) FROM memories").fetchone()[0]
+        # Confirming a pending entry adds a primary cue to an existing memory.
+        version = connection.execute("SELECT max(id) FROM cues").fetchone()[0]
         cache = self._identifier_cache
         if cache is None or cache[0] != version:
             lookup = {}

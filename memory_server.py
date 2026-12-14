@@ -6,10 +6,19 @@ from mcp.server.fastmcp import FastMCP
 
 from memory_db import DEFAULT_DB, MemoryStore
 from memory_people import PEOPLE_GUIDE
+from memory_universal import GUIDE
 from memory_safety import screen_candidates, validate_anchors
 
 
-def build_server(store, http_port=8769, read_only=False, *, advanced_recall=False, people=False, people_only=False):
+def build_server(store, http_port=8769, read_only=False, *, advanced_recall=False, people=False, people_only=False,
+                 universal=False):
+    if universal:
+        if people or people_only or advanced_recall:
+            raise ValueError("Select one tool menu.")
+        server = FastMCP("HashCue", host="127.0.0.1", port=http_port, json_response=True,
+                         stateless_http=True, instructions=GUIDE)
+        register_universal(server, store, read_only)
+        return server
     if people_only:
         server = FastMCP("HashCue people", host="127.0.0.1", port=http_port, json_response=True,
                          stateless_http=True, instructions=PEOPLE_GUIDE)
@@ -114,6 +123,48 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
     return server
 
 
+def register_universal(server, store, read_only):
+    @server.tool(structured_output=True)
+    def recall(query: str, pending: bool = False, after_id: int = 0) -> dict[str, Any]:
+        """Find memory IDs by meaning or exact code. pending=true lists unconfirmed items in ID order, ignoring query. Page with after_id."""
+        if pending:
+            return store.pending_entries(after_id=after_id)
+        from memory_safety import single_query_identifier
+        identifier = single_query_identifier(query, query)
+        anchors = validate_anchors([identifier] if identifier else [])
+        hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=anchors)
+        result = screen_candidates(store, hits, anchors)
+        return {"matches": [{k: r[k] for k in ("memory_id", "title", "section", "exact_nickname") if k in r}
+                            for r in result["matches"]]}
+
+    @server.tool(structured_output=True)
+    def read(memory_id: int, historical: bool = False, valid_at: str | None = None,
+             known_at: str | None = None) -> dict[str, Any]:
+        """Read content and links. For an original version use its ID and historical=true. Dates select effective and knowledge time."""
+        entry = store.read(memory_id, historical=historical, valid_at=valid_at, known_at=known_at)
+        if entry.get("status") == "unknown":
+            return {"status": "unknown"}
+        if known_at is None and valid_at is None:
+            links = store.links(entry["memory_id"], historical=historical)
+            entry["links"] = [{"relation": e["relation"], "direction": e["direction"],
+                               "memory_id": e["neighbor"]["memory_id"], "title": e["neighbor"]["title"]}
+                              for e in links["links"]]
+            if links["truncated"]:
+                entry["more_links"] = True
+        return {k: v for k, v in entry.items() if v not in ([], None) and k not in ("fact_key", "value")}
+
+    if read_only:
+        return
+
+    @server.tool(structured_output=True)
+    def remember(title: str, content: str, edit_id: int | None = None, part_of: int | None = None,
+                 references: int | None = None, pending: bool = False, valid_from: str | None = None,
+                 corrects_id: int | None = None) -> dict[str, Any]:
+        """Save one memory. Use exact requested titles. edit_id updates a memory, part_of and references are target IDs. For dated changes use valid_from (YYYY-MM-DD), corrects_id only fixes a dated revision. Pending items have no links. Confirm only on user request with edit_id and unchanged title and content."""
+        return store.save_entry(title, content, edit_id=edit_id, part_of=part_of, references=references,
+                                pending=pending, valid_from=valid_from, corrects_id=corrects_id)
+
+
 def register_people(server, store, read_only):
     @server.tool(structured_output=True)
     def lookup_person(subject: str, property_name: Literal["home.city", "employer", "job.title"],
@@ -145,9 +196,11 @@ if __name__ == "__main__":
     parser.add_argument("--http-port", type=int, help="Serve Streamable HTTP on loopback instead of stdio.")
     parser.add_argument("--read-only", action="store_true", help="Expose only search, fact queries, reads and links.")
     parser.add_argument("--people", action="store_true", help="Enable experimental person observation and lookup tools.")
+    parser.add_argument("--universal", action="store_true", help="Use remember, recall and read for all subjects.")
     parser.add_argument("--people-only", action="store_true", help="Expose only person tools, excluding generic fact writes.")
     parser.add_argument("--advanced-recall", action="store_true", help="Expose explicit recall controls for benchmarks and existing integrations.")
     args = parser.parse_args()
     server = build_server(MemoryStore(args.db), args.http_port or 8769, args.read_only,
-                          advanced_recall=args.advanced_recall, people=args.people, people_only=args.people_only)
+                          advanced_recall=args.advanced_recall, people=args.people, people_only=args.people_only,
+                          universal=args.universal)
     server.run(transport="streamable-http" if args.http_port else "stdio")

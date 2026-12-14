@@ -64,7 +64,7 @@ const compact=matchMedia("(max-width:840px)");
 const MAX=120;
 let selected=null,focus=null,listing=false,shown=[],visible=[],cursor=0,results=[],listMax=80;
 const tone=n=>types[n.kind][2];
-const idText=n=>n.id[0].toUpperCase()+"-"+n.id.slice(1).padStart(3,"0");
+const idText=n=>n.memory_id?"M-"+String(n.memory_id).padStart(3,"0"):n.id[0].toUpperCase()+"-"+n.id.slice(1).padStart(3,"0");
 const flavor=n=>[types[n.kind][0],n.kind==="fact"?n.description:n.kind==="person"?n.description:"",idText(n)].filter(Boolean).join(" · ");
 const clip=(text,max)=>text.length<=max?text:text.slice(0,max-1)+"…";
 function describeEdge(e){
@@ -123,7 +123,8 @@ function details(n){
     for(const s of n.sections)expand(s.label,s.body,"Section #"+s.id);
   }
   if(n.revisions){
-    body.append(section("Fact history",n.revisions.length),el("small",null,n.key));
+    body.append(section("History",n.revisions.length));
+    if(!n.key.startsWith("@memory/"))body.append(el("small",null,n.key));
     if(!n.current)body.append(el("p",null,"No value is currently in effect."));
     const replaced=new Set(n.revisions.map(r=>r.corrects_id));
     for(const r of n.revisions){

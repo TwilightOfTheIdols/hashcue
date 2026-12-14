@@ -11,6 +11,7 @@ from mcp.client.stdio import stdio_client
 
 from memory_db import DEFAULT_DB
 from memory_people import PEOPLE_GUIDE
+from memory_universal import GUIDE
 from memory_safety import single_query_identifier
 from ollama_local import CHAT_MODEL, post_ollama
 
@@ -35,12 +36,12 @@ Never infer a booking or personal detail from general knowledge. If there is no 
 
 
 @asynccontextmanager
-async def memory_session(db, *, people=False, people_only=False):
+async def memory_session(db, *, people=False, people_only=False, universal=False):
     server_file = Path(__file__).with_name("memory_server.py").resolve()
     parameters = StdioServerParameters(
         command=sys.executable,
         args=[str(server_file), "--db", str(db.resolve()), *(["--people"] if people else []),
-              *(["--people-only"] if people_only else [])],
+              *(["--people-only"] if people_only else []), *(["--universal"] if universal else [])],
     )
     async with stdio_client(parameters) as (reader, writer), ClientSession(reader, writer) as session:
         await session.initialize()
@@ -127,9 +128,43 @@ def fact_query_dates(text):
     return {"known_at": known}
 
 
+def entry_receipt(calls, requested, answer):
+    """Render write outcomes from tool receipts even when the model claims success."""
+    receipts = []
+    for i, (name, args, result) in enumerate(calls):
+        if name != "remember":
+            continue
+        status = result.get("status")
+        if status in ("saved", "corrected", "confirmed", "already_corrected", "already_saved", "pending"):
+            receipts.append(f"{result['title']} (ID {result['memory_id']}) — {status.replace('_', ' ')}.")
+        elif not any(n == "remember" and r.get("memory_id") and r.get("status") != "needs_review"
+                     and all(a.get(k) == args.get(k) for k in ("title", "content", "part_of", "references", "pending"))
+                     for n, a, r in calls[i + 1:]):
+            receipts.append("No save confirmed. " + result.get("message", result.get("error", "")))
+    if receipts:
+        return "\n".join(receipts)
+    return "No save was confirmed." if requested else answer
+
+
 async def chat_turn(session, tools, history, user_text, model, timeout=120):
     history.append({"role": "user", "content": user_text})
     allowed = {tool["function"]["name"] for tool in tools}
+    universal = "read" in allowed
+    hold = re.search(r"\b(?:save|store|keep|mark|remember) (?:this |it |that )?as pending\b", user_text, re.I)
+    create = re.match(r"\s*(?:please\s+)?(?:remember|save|store|keep a note)\b(?!\s+when\b)", user_text, re.I)
+    editing = re.match(r"\s*(?:please\s+)?(?:correction|update|fix|correct)\b", user_text, re.I)
+    request_in_text = re.search(r"\b(?:please (?:fix|save|remember|update|correct)|(?:make|keep|take) a note)\b",
+                                user_text, re.I)
+    requested = hold or create or editing or request_in_text
+    uncertain = re.search(r"\b(?:unconfirmed|unverified|not sure|don['’]t know which|uncertain)\b", user_text, re.I)
+    hint = ""
+    if universal and requested and (hold or uncertain) and "remember" in allowed:
+        hint = "Save the unconfirmed report directly with remember(pending=true). Omit links and edit_id."
+    elif universal and re.search(r"\boriginally\b|\bbefore (?:the |a )?correction\b", user_text, re.I):
+        hint = "Read the current item. Follow its outgoing supersedes link and read that older ID with historical=true."
+    elif universal and create and "remember" in allowed:
+        hint = ("Create the requested memory with remember. Copy the user's facts without adding any details. "
+                "A new item need not exist yet. Use recall only to find IDs for links.")
     dates = fact_query_dates(user_text)
     calls = []
     if "valid_at" in dates and any(tool["function"]["name"] == "query_facts" for tool in tools):
@@ -143,7 +178,19 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
                             "next_step": "Call query_facts with the matching fact_key. Both dates are supplied automatically."})})
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         final_round = round_number == MAX_TOOL_ROUNDS
+        menu = tools
+        if universal and hold and "remember" in allowed:
+            menu = [tool for tool in tools if tool["function"]["name"] == "remember"]
+        elif (universal and create and "remember" in allowed and len(calls) >= 2
+              and all(n == "recall" for n, _, _ in calls)):
+            menu = [tool for tool in tools if tool["function"]["name"] != "recall"]
+        elif (universal and len(calls) >= 2 and calls[-1][0] == "recall"
+              and calls[-1][:2] == calls[-2][:2] and calls[-1][2].get("matches")):
+            # A repeated, successful search is a loop. Let the model inspect any hit.
+            menu = [tool for tool in tools if tool["function"]["name"] == "read"]
         messages = history
+        if hint and history[0]["role"] == "system":
+            messages = [{**history[0], "content": history[0]["content"] + "\n" + hint}, *history[1:]]
         if final_round:
             if history[0]["role"] == "system":
                 guidance = {**history[0], "content": history[0]["content"] + "\n" + FINAL_RESPONSE}
@@ -151,7 +198,7 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
             else:
                 messages = [{"role": "system", "content": FINAL_RESPONSE}, *history]
         response = await asyncio.to_thread(post_ollama, "/api/chat", {
-            "model": model, "messages": messages, "tools": [] if final_round else tools,
+            "model": model, "messages": messages, "tools": [] if final_round else menu,
             "stream": False, "think": False,
             "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 512},
         }, timeout=timeout)
@@ -160,16 +207,20 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
             break
         history.append(message)
         if not message.get("tool_calls"):
+            if universal and "remember" in allowed:
+                message["content"] = entry_receipt(calls, requested, message.get("content", ""))
             return message.get("content", ""), calls
         for call in message["tool_calls"]:
             function = call["function"]
             name = function["name"]
             arguments = function["arguments"]
-            if dates and name in ("query_facts", "read_memory", "lookup_person"):
+            if dates and name in ("query_facts", "read_memory", "lookup_person", "read"):
                 arguments = {**arguments, **dates}
                 if name == "query_facts" and "valid_at" in dates:
                     arguments["view"] = "point"
-            if name == "recall" and not arguments.get("required_anchors"):
+            if universal and name == "remember" and hold:
+                arguments = {**arguments, "pending": True}
+            if not universal and name == "recall" and not arguments.get("required_anchors"):
                 query = arguments.get("query")
                 anchor = single_query_identifier(user_text, query) if isinstance(query, str) else None
                 if anchor:
@@ -185,7 +236,12 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
             except RuntimeError as error:
                 result = {"error": str(error)}
             calls.append((name, arguments, result))
-            history.append({"role": "tool", "tool_name": name, "content": json.dumps(chat_tool_result(name, result))})
+            view = chat_tool_result(name, result)
+            if universal and name == "recall" and "pending" in result:
+                view = {**result, "next_step": "Unverified only. For confirmed details read the matching active records."}
+            elif universal and view is not result and "next_step" in view:
+                view["next_step"] = "Multiple nickname matches. Call read on each relevant memory_id."
+            history.append({"role": "tool", "tool_name": name, "content": json.dumps(view)})
     raise RuntimeError("The chat model reached the per-turn tool-call limit.")
 
 
@@ -223,9 +279,9 @@ def observation_receipt(calls, text, answer):
     return " ".join(dict.fromkeys(receipts)) or "The write failed. No save was confirmed."
 
 
-async def run_chat(db, model, *, people=False, people_only=False):
-    history = [{"role": "system", "content": chat_system(people, people_only)}]
-    async with memory_session(db, people=people, people_only=people_only) as session:
+async def run_chat(db, model, *, people=False, people_only=False, universal=False):
+    history = [{"role": "system", "content": GUIDE if universal else chat_system(people, people_only)}]
+    async with memory_session(db, people=people, people_only=people_only, universal=universal) as session:
         tools = await ollama_tools(session)
         print(f"{model} · {db.resolve()} · /new starts a fresh chat · /quit exits")
         while True:
@@ -256,6 +312,9 @@ if __name__ == "__main__":
     parser.add_argument("--model", default=CHAT_MODEL)
     parser.add_argument("--people", action="store_true", help="Enable experimental person observations.")
     parser.add_argument("--people-only", action="store_true", help="Use just the person tools.")
+    parser.add_argument("--universal", action="store_true", help="Use remember, recall and read for all subjects.")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     args = parser.parse_args()
-    asyncio.run(run_chat(args.db, args.model, people=args.people, people_only=args.people_only))
+    if args.universal and (args.people or args.people_only):
+        parser.error("Choose one tool menu.")
+    asyncio.run(run_chat(args.db, args.model, people=args.people, people_only=args.people_only, universal=args.universal))

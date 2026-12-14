@@ -16,6 +16,14 @@ ollama pull qwen3.5:4b
 
 Say “Remember that my Eiffel Tower tickets are at 4 p.m.” Type `/new`, then ask “When are my tickets?”
 
+To try [universal memory](docs/universal-memory.md) with a separate database, run
+
+    ./.venv/Scripts/python.exe memory_chat.py --universal --db trial.sqlite3
+
+The experimental menu has three tools. Agents can save, link, revise and
+retrieve entries without assigning categories. The benchmark checks saved
+rows and links separately from search rankings and agent answers.
+
 ## Explore the memory map
 
 Run the fictional example, then open [the local map](http://127.0.0.1:8770/).

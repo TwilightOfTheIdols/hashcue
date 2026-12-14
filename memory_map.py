@@ -14,11 +14,12 @@ ASSETS = Path(__file__).resolve().with_name("map_ui")
 
 
 def snapshot(db):
-    """Use distinct ID namespaces and keep the original link endpoints for audit."""
+    """Keep the existing display IDs while exposing each underlying memory ID."""
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "memories" not in tables:
         raise ValueError("Expected a HashCue database with a memories table.")
     nodes, edges = {}, []
+    display = {}
 
     def node(uid, label, kind, **fields):
         nodes[uid] = dict(id=uid, label=label, kind=kind, **fields)
@@ -29,8 +30,11 @@ def snapshot(db):
 
     for row in db.execute("SELECT * FROM memories ORDER BY id"):
         record = dict(row)
-        node(f"m{row['id']}", row["title"], "memory", description=record.get("description"),
-             body=record.get("body"), sections=[], aliases=[])
+        if record.get("status") == "retracted":
+            continue
+        kind = "pending" if record.get("status") == "pending" else "memory"
+        node(f"m{row['id']}", row["title"], kind, description=record.get("description"),
+             body=record.get("body"), sections=[], aliases=[], memory_id=row["id"])
     if "sections" in tables:
         for row in db.execute("SELECT * FROM sections ORDER BY id"):
             nodes[f"m{row['memory_id']}"]["sections"].append(dict(row))
@@ -39,8 +43,12 @@ def snapshot(db):
             nodes[f"m{mid}"]["aliases"].append(dict(text=cue, source=source))
     if "people" in tables:
         for row in db.execute("SELECT * FROM people ORDER BY id"):
+            mid = dict(row).get("memory_id")
+            anchor = nodes.pop(f"m{mid}", {})
+            if mid:
+                display[mid] = f"p{row['id']}"
             node(f"p{row['id']}", row["name"], "person", description=row["role"].capitalize(),
-                 created=row["created_at"])
+                 created=row["created_at"], memory_id=mid, aliases=anchor.get("aliases", []))
     if {"fact_series", "fact_revisions"} <= tables:
         now = temporal.snapshot(db)
         for mid, key in db.execute("SELECT memory_id,fact_key FROM fact_series"):
@@ -48,25 +56,33 @@ def snapshot(db):
             item = nodes[uid]
             owner = re.fullmatch(r"@person/(\d+)/(.+)", key)
             prop = owner[2] if owner else key
-            prop_label = prop.replace(".", " ").replace("_", " ").capitalize()
+            prop_label = item["label"] if key.startswith("@memory/") else prop.replace(".", " ").replace("_", " ").capitalize()
             current = temporal.at(db, mid, now, now)
-            item.update(kind="fact", key=key, label=current["value"] if current else prop_label,
-                        description=prop_label, current=current and current["revision_id"], revisions=[])
+            if key.startswith("@memory/"):
+                item["body"] = current and current["value"]
+            else:
+                item.update(kind="fact", label=current["value"] if current else prop_label, description=prop_label)
+            item.update(key=key, current=current and current["revision_id"], revisions=[])
             if owner:
                 edge(f"p{owner[1]}", uid, "property", prop_label)
         for row in db.execute("SELECT * FROM fact_revisions ORDER BY valid_from DESC,revision_id DESC"):
             nodes[f"m{row['memory_id']}"]["revisions"].append(dict(row))
     if "memory_links" in tables:
+        properties = {(e["source"], e["target"]) for e in edges if e["relation"] == "property"}
         for row in db.execute("SELECT * FROM memory_links ORDER BY id"):
-            a, b = f"m{row['source_memory_id']}", f"m{row['target_memory_id']}"
+            a, b = (display.get(mid, f"m{mid}") for mid in (row["source_memory_id"],row["target_memory_id"]))
+            if (a, b) in properties and row["relation"] == "references" and row["target_section_id"] is None:
+                continue
             if row["relation"] == "part_of" and nodes[b]["kind"] == "memory":
                 nodes[b]["kind"] = "collection"
             edge(a, b, row["relation"], row["evidence"], link=row["id"],
                  sourceSection=row["source_section_id"], targetSection=row["target_section_id"])
     if "pending_mentions" in tables:
         for row in db.execute("SELECT * FROM pending_mentions WHERE resolved_revision_id IS NULL"):
+            mid = dict(row).get("memory_id")
+            nodes.pop(f"m{mid}", None)
             node(f"u{row['id']}", row["subject"], "pending", description=row["property_name"],
-                 body=row["evidence"], candidates=json.loads(row["candidates"]))
+                 body=row["evidence"], candidates=json.loads(row["candidates"]), memory_id=mid)
     return dict(nodes=list(nodes.values()), edges=edges)
 
 
