@@ -31,6 +31,8 @@ can reuse an ID, edit the existing memory, or confirm a separate entry.
 
 The [embedding experiments](docs/embedding-trials.md) compare Qwen3 0.6B and
 4B on search, duplicate detection, and edits using synthetic data.
+The [transfer evaluation](docs/transfer-evaluation.md) tests new languages,
+rescheduled events, reused codes, insertion order and a three-agent handoff.
 
 ## Explore the memory map
 
