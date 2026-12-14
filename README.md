@@ -24,6 +24,9 @@ The experimental menu has three tools. Agents can save, link, revise and
 retrieve entries without assigning categories. The benchmark checks saved
 rows and links separately from search rankings and agent answers.
 
+The [embedding experiments](docs/embedding-trials.md) compare Qwen3 0.6B and
+4B on search, duplicate detection, and edits using synthetic data.
+
 ## Explore the memory map
 
 Run the fictional example, then open [the local map](http://127.0.0.1:8770/).

@@ -1,0 +1,476 @@
+[
+  {
+    "model": "qwen3-embedding:0.6b",
+    "digest": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
+    "documents": 3000,
+    "performance": {
+      "vram_bytes": 2127382445,
+      "samples": 24,
+      "ms": {
+        "whole": {
+          "median": 180.79,
+          "p95": 190.92
+        },
+        "split": {
+          "median": 192.91,
+          "p95": 201.68
+        },
+        "query": {
+          "median": 180.21,
+          "p95": 191.27
+        }
+      }
+    },
+    "policies": {
+      "whole": {
+        "retrieval": {
+          "answerable": 45,
+          "first": 34,
+          "complete_3": 34,
+          "complete_5": 43,
+          "complete_10": 44,
+          "miss_four_records": 1,
+          "miss_two_records": 1
+        },
+        "crowded": {
+          "repeat": {
+            "top1": 20,
+            "top3": 20,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 1,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 1,
+              "19": 1,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 1,
+              "24": 1,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          },
+          "edit": {
+            "top1": 20,
+            "top3": 20,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 1,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 1,
+              "19": 1,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 1,
+              "24": 1,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          }
+        },
+        "writes": {
+          "threshold": 0.9896196126937867,
+          "repeat": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "edit": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "fixed": {
+            "repeat": 11,
+            "edit": 6,
+            "different": 12,
+            "journal": 305,
+            "wrong_target": 0,
+            "false_merges": 323
+          },
+          "calibrated": {
+            "repeat": 0,
+            "edit": 1,
+            "different": 0,
+            "journal": 55,
+            "wrong_target": 0,
+            "false_merges": 56
+          },
+          "id_veto": {
+            "repeat": 11,
+            "edit": 5,
+            "different": 11,
+            "journal": 0,
+            "wrong_target": 0,
+            "false_merges": 16
+          },
+          "auc_vs_edit": 0.685,
+          "auc_vs_different": 0.45,
+          "auc_vs_journal": 0.0
+        },
+        "bytes_per_record": 4096
+      },
+      "split": {
+        "retrieval": {
+          "answerable": 45,
+          "first": 38,
+          "complete_3": 34,
+          "complete_5": 43,
+          "complete_10": 45,
+          "miss_four_records": 2
+        },
+        "crowded": {
+          "repeat": {
+            "top1": 16,
+            "top3": 20,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 2,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 2,
+              "19": 2,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 1,
+              "24": 2,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          },
+          "edit": {
+            "top1": 17,
+            "top3": 19,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 1,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 173,
+              "19": 2,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 1,
+              "24": 2,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          }
+        },
+        "writes": {
+          "threshold": 0.991873860359192,
+          "repeat": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "edit": {
+            "count": 20,
+            "top1": 19,
+            "top3": 19
+          },
+          "fixed": {
+            "repeat": 2,
+            "edit": 5,
+            "different": 14,
+            "journal": 305,
+            "wrong_target": 0,
+            "false_merges": 324
+          },
+          "calibrated": {
+            "repeat": 0,
+            "edit": 1,
+            "different": 0,
+            "journal": 36,
+            "wrong_target": 0,
+            "false_merges": 37
+          },
+          "id_veto": {
+            "repeat": 2,
+            "edit": 4,
+            "different": 13,
+            "journal": 0,
+            "wrong_target": 0,
+            "false_merges": 17
+          },
+          "auc_vs_edit": 0.495,
+          "auc_vs_different": 0.095,
+          "auc_vs_journal": 0.0
+        },
+        "bytes_per_record": 8192
+      }
+    }
+  },
+  {
+    "model": "qwen3-embedding:4b",
+    "digest": "df5bd2e3c74cd8d069d21dc038f1b359fcdc9458fce1c99bd43c9eb1518ff907",
+    "documents": 3000,
+    "performance": {
+      "vram_bytes": 4064595148,
+      "samples": 24,
+      "ms": {
+        "whole": {
+          "median": 198.39,
+          "p95": 209.58
+        },
+        "split": {
+          "median": 223.9,
+          "p95": 238.14
+        },
+        "query": {
+          "median": 205.17,
+          "p95": 224.14
+        }
+      }
+    },
+    "policies": {
+      "whole": {
+        "retrieval": {
+          "answerable": 45,
+          "first": 33,
+          "complete_3": 33,
+          "complete_5": 43,
+          "complete_10": 44,
+          "miss_near_twins": 1,
+          "miss_two_records": 1
+        },
+        "crowded": {
+          "repeat": {
+            "top1": 19,
+            "top3": 20,
+            "ranks": {
+              "11": 2,
+              "12": 1,
+              "13": 1,
+              "14": 1,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 1,
+              "19": 1,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 1,
+              "24": 1,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          },
+          "edit": {
+            "top1": 20,
+            "top3": 20,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 1,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 1,
+              "19": 1,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 1,
+              "24": 1,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          }
+        },
+        "writes": {
+          "threshold": 0.9963393807411195,
+          "repeat": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "edit": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "fixed": {
+            "repeat": 17,
+            "edit": 8,
+            "different": 14,
+            "journal": 305,
+            "wrong_target": 0,
+            "false_merges": 327
+          },
+          "calibrated": {
+            "repeat": 0,
+            "edit": 0,
+            "different": 0,
+            "journal": 9,
+            "wrong_target": 0,
+            "false_merges": 9
+          },
+          "id_veto": {
+            "repeat": 17,
+            "edit": 6,
+            "different": 13,
+            "journal": 0,
+            "wrong_target": 0,
+            "false_merges": 19
+          },
+          "auc_vs_edit": 0.752,
+          "auc_vs_different": 0.475,
+          "auc_vs_journal": 0.0
+        },
+        "bytes_per_record": 10240
+      },
+      "split": {
+        "retrieval": {
+          "answerable": 45,
+          "first": 31,
+          "complete_3": 26,
+          "complete_5": 31,
+          "complete_10": 40,
+          "miss_updated": 6,
+          "miss_four_records": 6,
+          "miss_two_records": 2
+        },
+        "crowded": {
+          "repeat": {
+            "top1": 17,
+            "top3": 20,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 2,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 2,
+              "19": 1,
+              "20": 1,
+              "21": 2,
+              "22": 1,
+              "23": 1,
+              "24": 1,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          },
+          "edit": {
+            "top1": 17,
+            "top3": 20,
+            "ranks": {
+              "11": 1,
+              "12": 1,
+              "13": 1,
+              "14": 1,
+              "15": 1,
+              "16": 1,
+              "17": 1,
+              "18": 2,
+              "19": 1,
+              "20": 1,
+              "21": 1,
+              "22": 1,
+              "23": 2,
+              "24": 2,
+              "25": 1,
+              "26": 1,
+              "27": 1,
+              "28": 1,
+              "29": 1,
+              "30": 1
+            }
+          }
+        },
+        "writes": {
+          "threshold": 0.9897538423538209,
+          "repeat": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "edit": {
+            "count": 20,
+            "top1": 20,
+            "top3": 20
+          },
+          "fixed": {
+            "repeat": 1,
+            "edit": 6,
+            "different": 16,
+            "journal": 305,
+            "wrong_target": 0,
+            "false_merges": 327
+          },
+          "calibrated": {
+            "repeat": 0,
+            "edit": 0,
+            "different": 0,
+            "journal": 5,
+            "wrong_target": 0,
+            "false_merges": 5
+          },
+          "id_veto": {
+            "repeat": 1,
+            "edit": 5,
+            "different": 15,
+            "journal": 0,
+            "wrong_target": 0,
+            "false_merges": 20
+          },
+          "auc_vs_edit": 0.515,
+          "auc_vs_different": 0.083,
+          "auc_vs_journal": 0.0
+        },
+        "bytes_per_record": 20480
+      }
+    }
+  }
+]
