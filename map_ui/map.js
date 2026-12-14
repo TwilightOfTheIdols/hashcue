@@ -11,16 +11,11 @@ const icons = {
   x:'M6 6l12 12M6 18L18 6',minus:'M5 12h14',plus:'M5 12h14M12 5v14',
   fit:'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5',
   focus:'M9 4H6Q4 4 4 6v3M15 4h3q2 0 2 2v3M4 15v3q0 2 2 2h3M20 15v3q0 2-2 2h-3M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
-  collection:'M3 8l9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5',
-  memory:'M6 3h8l5 5v13H5V3z M14 4v5h5 M9 13h6 M9 17h4',
-  fact:'M12 2l9 10-9 10-9-10z M9 12l2 2 4-4',
-  person:'M16 8a4 4 0 1 1-8 0a4 4 0 1 1 8 0 M5 21v-2a7 5 0 0 1 14 0v2',
-  pending:'M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0 M12 7v6l4 2',
   next:'M10 6l6 6-6 6',copy:'M8 8h12v13H8zM15 5V3H4v13h1',
 };
 const types = {
-  collection:["Collection","Collections","#50745d"], memory:["Memory","Memories","#697f92"],
-  person:["Person","People","#b66e4f"], fact:["Fact","Facts","#b18a3f"], pending:["Pending","Pending","#92667b"]
+  active:["Current","Current memories","#b6c8bb"], pending:["Pending","Pending reports","#d8a66c"],
+  previous:["Earlier","Earlier versions","#9198ad"]
 };
 const relations = {
   part_of:["Part of","Contains"],references:["References","Referenced by"],
@@ -51,21 +46,25 @@ function btn(cls,text,fn,glyph){
 document.querySelectorAll("[data-icon]").forEach(b=>b.prepend(icon(b.dataset.icon)));
 $("db").append(document.createTextNode(data.name));
 $("db").title="Read-only · "+data.name;
-const nodes=new Map(data.nodes.map(n=>[n.id,{...n,links:[]}]));
+const nodes=new Map(data.nodes.map(n=>[n.id,{...n,links:[],kind:n.status||(n.kind==="pending"?"pending":"active")}]));
 for(const edge of data.edges){
   const a=nodes.get(edge.source),b=nodes.get(edge.target);
   a.links.push({to:b,edge,relation:relations[edge.relation][0]});
   if(a!==b)b.links.push({to:a,edge,relation:relations[edge.relation][1]});
 }
-const all=[...nodes.values()].sort((a,b)=>b.links.length-a.links.length);
+for(const n of nodes.values()){
+  n.live=n.links.filter(l=>l.edge.relation!=="supersedes");
+  n.versions=n.links.filter(l=>l.edge.relation==="supersedes");
+}
+const all=[...nodes.values()].sort((a,b)=>b.live.length-a.live.length || b.versions.length-a.versions.length);
 const kinds=Object.keys(types).filter(k=>all.some(n=>n.kind===k));
-const enabled=new Set(kinds), canvas=$("canvas"), query=$("query");
+const enabled=new Set(kinds.filter(k=>k!=="previous")), canvas=$("canvas"), query=$("query");
 const compact=matchMedia("(max-width:840px)");
-const MAX=120;
+const MAX=600;
 let selected=null,focus=null,listing=false,shown=[],visible=[],cursor=0,results=[],listMax=80;
 const tone=n=>types[n.kind][2];
 const idText=n=>n.memory_id?"M-"+String(n.memory_id).padStart(3,"0"):n.id[0].toUpperCase()+"-"+n.id.slice(1).padStart(3,"0");
-const flavor=n=>[types[n.kind][0],n.kind==="fact"?n.description:n.kind==="person"?n.description:"",idText(n)].filter(Boolean).join(" · ");
+const flavor=n=>[types[n.kind][0],idText(n)].join(" · ");
 const clip=(text,max)=>text.length<=max?text:text.slice(0,max-1)+"…";
 function describeEdge(e){
   let a=nodes.get(e.source), b=nodes.get(e.target);
@@ -78,7 +77,7 @@ function dateText(stamp){
 }
 function row(n,subtitle=flavor(n),fn=()=>choose(n)){
   const b=btn("row",null,fn), badge=el("span","badge"), text=el("span","text");
-  badge.style.setProperty("--tone",tone(n)); badge.append(icon(n.kind));
+  badge.style.setProperty("--tone",tone(n)); badge.append(el("span","dot"));
   text.append(el("b",null,n.label),el("small",null,subtitle));
   b.append(badge,text,icon("next"));
   b.title=n.label+" · "+subtitle;
@@ -93,10 +92,10 @@ function details(n){
   const panel=$("details");
   panel.replaceChildren(); panel.hidden=!n;
   if(!n)return;
-  const bar=el("div","detailHead","Node details"), close=btn("icon",null,()=>choose(null),"x");
-  close.setAttribute("aria-label","Close details"); bar.append(close);
+  const bar=el("div","detailHead","Memory"), close=btn("icon",null,()=>choose(null),"x");
+  close.setAttribute("aria-label","Close");bar.append(close);
   const body=el("div","detailBody"),identity=el("div","identity"),tag=el("span","tag",types[n.kind][0]);
-  tag.style.setProperty("--tone",tone(n)); tag.prepend(icon(n.kind));
+  tag.style.setProperty("--tone",tone(n));tag.prepend(el("span","dot"));
   const ref=btn("ref",idText(n),async()=>{
     try{await navigator.clipboard.writeText(idText(n));ref.textContent="Copied";}
     catch{ref.textContent="Select "+idText(n);ref.style.userSelect="text";}
@@ -104,7 +103,7 @@ function details(n){
   });
   ref.title="Copy map ID";ref.append(icon("copy"));identity.append(tag,ref);
   body.append(identity,el("h2",null,n.label));
-  if(n.description)body.append(el("p",null,n.description));
+  if(n.description&&n.description!==n.body)body.append(el("p",null,n.description));
   if(n.body)body.append(el("p",null,n.body));
   if(n.aliases?.length){
     const aliases=el("div","badges","Also known as");
@@ -124,7 +123,7 @@ function details(n){
   }
   if(n.revisions){
     body.append(section("History",n.revisions.length));
-    if(!n.key.startsWith("@memory/"))body.append(el("small",null,n.key));
+    if(n.key&&!n.key.startsWith("@memory/"))body.append(el("small",null,n.key));
     if(!n.current)body.append(el("p",null,"No value is currently in effect."));
     const replaced=new Set(n.revisions.map(r=>r.corrects_id));
     for(const r of n.revisions){
@@ -135,19 +134,43 @@ function details(n){
     }
   }
   if(n.candidates)body.append(section("Unconfirmed candidates"),el("p",null,n.candidates.map(c=>c.name+" · "+c.role).join("\n")||"No candidate yet."));
-  const contents=n.links.length&&n.links.every(l=>l.relation==="Contains");
-  body.append(section(contents?"Contents":"Connections",n.links.length));
-  if(!n.links.length) body.append(el("p",null,"No saved links."));
-  for(const link of n.links){
-    const suffix=link.edge.relation==="property"?" · "+link.edge.evidence:"";
-    const b=row(link.to,contents?"":link.relation+suffix,()=>{enabled.add(link.to.kind);if(focus)focus=link.to;choose(link.to,true);});
+  const openLink=link=>{
+    const b=row(link.to,link.relation+" · "+idText(link.to),()=>{
+      enabled.add(link.to.kind);if(focus)focus=link.to;choose(link.to,true);
+    });
     b.title=describeEdge(link.edge); body.append(b);
+  };
+  if(n.versions.length){
+    const chain=[],seen=new Set();
+    let item=nodes.get(n.currentId)||n;
+    while(item&&!seen.has(item)){
+      seen.add(item);chain.push(item);
+      item=item.versions.find(l=>l.edge.source===item.id&&!l.edge.sourceSection)?.to;
+    }
+    if(chain.length>1){
+      body.append(section("Version history",chain.length));
+      for(const [index,v] of chain.entries()){
+        const b=row(v,(index===0?"Current":index===chain.length-1?"Original":"Earlier")+" · "+idText(v),()=>{
+          enabled.add(v.kind);if(focus)focus=v;choose(v,true);
+        });
+        b.querySelector("b").textContent=v.body||v.label;
+        b.classList.add("revision");
+        b.classList.toggle("chosen",n===v);
+        if(n===v)b.disabled=true;
+        body.append(b);
+      }
+    }
+    for(const link of n.versions)if(link.edge.sourceSection)openLink(link);
   }
+  body.append(section("Connections",n.live.length));
+  if(!n.live.length) body.append(el("p",null,"No saved connections."));
+  for(const link of n.live)openLink(link);
   const actions=el("div","actions");
-  actions.append(btn("",focus===n?"Exit focus":"Focus on node",()=>{focus=focus===n?null:n;listing=false;refresh(true);},"focus"));
+  actions.append(btn("",focus===n?"Exit focus":"Focus on memory",()=>{focus=focus===n?null:n;listing=false;refresh(true);},"focus"));
   panel.append(bar,body,actions);
 }
 function choose(n,reframe=false){
+  if(n&&!enabled.has(n.kind))reframe=true;
   selected=n;
   if(n)enabled.add(n.kind);
   if(n&&focus&&!shown.includes(n))focus=n;
@@ -157,21 +180,25 @@ function choose(n,reframe=false){
   paintSelection();
 }
 function filters(){
-  $("legend").replaceChildren(); $("filters").replaceChildren();
+  $("legend").replaceChildren();$("filters").replaceChildren();
   for(const k of kinds){
-    const toggle=()=>{if(enabled.has(k))enabled.delete(k);else enabled.add(k);
+    const toggle=()=>{
+      if(enabled.has(k))enabled.delete(k);else enabled.add(k);
       if(focus?.kind===k)focus=null;
       if(selected?.kind===k)selected=null;
-      refresh(false);};
-    const b=btn("",types[k][1],toggle), dot=el("span","dot");
-    dot.style.setProperty("--tone",types[k][2]); b.prepend(dot); b.setAttribute("aria-pressed",enabled.has(k));
+      refresh(true);
+    };
+    const dot=el("span","dot"); dot.style.setProperty("--tone",types[k][2]);
+    const total=all.filter(n=>n.kind===k).length;
+    const b=btn("",types[k][0],toggle);
+    b.prepend(dot);b.append(el("span","num",total));b.setAttribute("aria-pressed",enabled.has(k));
     $("legend").append(b);
     const label=el("label"),input=el("input");input.type="checkbox";input.checked=enabled.has(k);input.onchange=toggle;
-    label.append(input,dot.cloneNode(),document.createTextNode(types[k][1]),el("small",null,all.filter(n=>n.kind===k).length));
+    label.append(input,document.createTextNode(types[k][1]),el("small",null,total));
     $("filters").append(label);
   }
-  $("filters").append(btn("","Show all",()=>{kinds.forEach(k=>enabled.add(k));refresh(true);}));
-  $("filter").classList.toggle("on",enabled.size!==kinds.length);
+  $("filters").append(btn("","Show all versions",()=>{kinds.forEach(k=>enabled.add(k));refresh(true);}));
+  $("stats").textContent=focus?focus.label:(!listing&&visible.length>MAX?shown.length+" of ":"")+visible.length+(visible.length===1?" memory":" memories");
 }
 function populateList(){
   const box=$("list");box.replaceChildren();
@@ -196,17 +223,71 @@ function refresh(reframe){
   $("unfocus").hidden=!focus;
   $("summary").textContent=data.name+" · "+all.length+" nodes · "+data.edges.length+" connections";
   $("limit").textContent=visible.length>MAX?"The graph shows up to "+MAX+" nodes. Search and List include the entire database.":"";
-  $("graphBtn").textContent=visible.length>MAX?"Graph ("+shown.length+"/"+visible.length+")":"Graph";
-  $("graphBtn").prepend(icon("graph"));
   filters();details(selected);
   if(listing)populateList();
   else draw(reframe);
 }
 
 // Only the visible neighborhood enters the layout. Reuse stable positions across filter changes.
+// Place distinct components in their own part of the canvas. Use a soft
+// collision pass to separate their leaves without inventing extra edges.
+function overview(){
+  for(const n of shown)n.drawnSmall=false;
+  const set=new Set(shown), visited=new Set(), groups=[], single=[];
+  for(const root of all){
+    if(!set.has(root))continue;
+    if(visited.has(root))continue;
+    const group=[root]; visited.add(root);
+    for(const n of group)for(const {to} of n.links){
+      if(set.has(to)&&!visited.has(to)){visited.add(to);group.push(to);}
+    }
+    if(group.length>1)groups.push(group);else single.push(root);
+  }
+  groups.sort((a,b)=>b.length-a.length);
+  const columns=Math.max(1,Math.ceil(Math.sqrt(groups.length*1.4)));
+  const rows=Math.ceil(groups.length/columns);
+  const gap=245;
+  const large=groups.filter(group=>group.length>=14).length;
+  const ring=large>=5&&large<=12&&groups.length-large<=5&&single.length<12;
+  for(const [j,group] of groups.entries()){
+    const row=Math.floor(j/columns),len=Math.min(columns,groups.length-row*columns);
+    let cx=gap*((j%columns)-(len-1)/2+.13*Math.sin(4*j));
+    let cy=gap*.90*(row-(rows-1)/2+.11*Math.cos(3.7*j));
+    if(ring){
+      const k=j-large, t=2*Math.PI*(j+.34)/large;
+      cx=k<0?large*49*Math.cos(t):(k-(groups.length-large-1)/2)*165;
+      cy=k<0?large*34*Math.sin(t):45*Math.sin(k*3.8);
+    }
+    for(const [i,n] of group.entries()){
+      const t=2.4*i+j*2.15+.18*Math.sin(i*13);
+      const r=i?(group.length<14?60:Math.min(112,27+81*Math.sqrt(i/group.length)))*(1+.15*Math.cos(i*6.8)):0;
+      if(!n.pinned){n.x=cx+r*Math.cos(t); n.y=cy+r*.92*Math.sin(t);}
+    }
+  }
+  for(const [i,n] of single.entries()){
+    if(n.pinned)continue;
+    const t=2.4*i+.47,r=24*Math.sqrt(i+1);
+    n.x=ring?(i-(single.length-1)/2)*141:r*1.5*Math.cos(t);
+    n.y=ring?(i%2?116:-116):r*Math.sin(t);
+  }
+  for(let step=0;step<12;step++){
+    for(let i=0;i<shown.length;i++){
+      const a=shown[i];
+      for(let j=0;j<i;j++){
+        const b=shown[j], x=a.x-b.x,y=a.y-b.y,min=12+Math.min(15,Math.sqrt(a.live.length+b.live.length)*2);
+        if(Math.abs(x)>min||Math.abs(y)>min)continue;
+        const d=Math.hypot(x,y)||1, push=Math.max(0,(min-d)*.5/d);
+        if(!a.pinned){a.x+=push*x;a.y+=push*y;}
+        if(!b.pinned){b.x-=push*x;b.y-=push*y;}
+      }
+    }
+  }
+}
 function layout(){
+  if(!data.positions&&shown.length>75){overview();return;}
   const fresh=shown.filter(n=>n.x==null);
-  if(!fresh.length)return;
+  if(!fresh.length&&shown.every(n=>n.drawnSmall))return;
+  for(const n of shown)n.drawnSmall=shown.length<=75;
   if(data.positions){
     for(const n of fresh)[n.x,n.y]=data.positions[n.id];
     return;
@@ -238,10 +319,31 @@ function layout(){
   }
 }
 let zoom=1,base=1,tx=0,ty=0,paths=[];
+function labels(){
+  if(!zoom)return;
+  const boxes=[];
+  const ordered=[...shown].sort((a,b)=>Number(b===selected)-Number(a===selected)||b.live.length-a.live.length);
+  for(const n of ordered){
+    if(!n.g)continue;
+    const text=n.g.lastChild,main=n.live.length>=3||n===selected;
+    const size=n===selected?16:main?14:12.5;
+    const x=n.x*zoom+tx,y=(n.y+n.r)*zoom+ty+size+5,w=text.textContent.length*size*.265+7;
+    const area=[x-w,y-size-2,x+w,y+6];
+    const hide=n!==selected&&(
+      (shown.length>75&&zoom<1.55&&!main&&n.live.length===1&&n.kind==="active")||
+      (n.live.length===1&&zoom<.55)||
+      boxes.some(([a,b,c,d])=>area[0]<c&&area[2]>a&&area[1]<d&&area[3]>b)
+    );
+    text.style.visibility=hide?"hidden":"visible";
+    text.setAttribute("font-size",size/zoom);
+    text.setAttribute("y",n.r+(size+5)/zoom);
+    if(!hide&&x>=0&&x<canvas.clientWidth&&y>=0&&y<canvas.clientHeight)boxes.push(area);
+  }
+}
 function transform(){
   $("world").setAttribute("transform","translate("+tx+" "+ty+") scale("+zoom+")");
   $("scale").textContent=Math.round(zoom/base*100)+"%";
-  canvas.classList.toggle("dense",zoom<.58);
+  labels();
 }
 function fit(){
   if(!shown.length||listing)return;
@@ -272,7 +374,7 @@ function hideTip(){$("tip").hidden=true;}
 function position(){
   for(const n of shown)n.g.setAttribute("transform","translate("+n.x+" "+n.y+")");
   for(const {a,b,line,hit,i} of paths){
-    const bend=(i%2?1:-1)*.055;
+    const bend=(i%2?1:-1)*.075;
     const qx=(a.x+b.x)/2+(a.y-b.y)*bend,qy=(a.y+b.y)/2+(b.x-a.x)*bend;
     const d="M"+a.x+" "+a.y+(a===b?"c58 -60 58 60 0 0":" Q"+qx+" "+qy+" "+b.x+" "+b.y);
     line.setAttribute("d",d);hit.setAttribute("d",d);
@@ -280,6 +382,7 @@ function position(){
 }
 function paintSelection(){
   for(const n of shown)n.g?.classList.toggle("active",n===selected);
+  labels();
   for(const {a,b,line} of paths)line.classList.toggle("hot",a===selected||b===selected);
 }
 function draw(reframe){
@@ -290,32 +393,31 @@ function draw(reframe){
     const a=nodes.get(e.source),b=nodes.get(e.target);
     if(!set.has(a)||!set.has(b))continue;
     const group=svg("g",{class:"connection"}),line=svg("path",{class:"path"}),hit=svg("path",{class:"hit"});
+    if(e.relation==="supersedes")line.classList.add("past");
     hit.onpointermove=ev=>{if(!ev.buttons)tip(ev,describeEdge(e));};hit.onpointerleave=hideTip;
     group.append(line,hit);$("edges").append(group); paths.push({a,b,line,hit,i});
   }
   for(const n of shown){
-    const main=n.kind==="collection", big=main&&n.links.length>=6;
-    const r=big?33:main?22:n.kind==="person"?17:n.kind==="fact"?10:n.links.length>=3?15:9;
+    const main=n.live.length>=3, large=shown.length>75;
+    const r=n.r=Math.min(large?14:19,(large?3.2:4.5)+Math.sqrt(n.live.length)*(large?1.8:3.7)
+      +(n.live.length===0?3:0));
     const color=tone(n),g=svg("g",{class:"node"+(main?" major":""),tabindex:"0",role:"button",
       "aria-label":n.label+" · "+flavor(n),"data-id":n.id});
     n.g=g;
     const circle=(rad,attrs)=>svg("circle",{r:rad,...attrs});
-    g.append(circle(r+6,{fill:"none",stroke:color,"stroke-width":1.5,class:"ring"}),
+    g.append(circle(Math.max(12,r+6),{fill:"transparent"}),
+      circle(r+5,{fill:"none",stroke:color,"stroke-width":1.3,class:"ring"}),
       circle(r,{fill:color,class:"disc"}));
-    if(r>=15){
-      const size=r*.99+2, symbol=icon(n.kind,size);
-      symbol.style.cssText="color:#fffef6;width:"+size+"px;height:"+size+"px;stroke-width:1.8";
-      symbol.setAttribute("x",-size/2);symbol.setAttribute("y",-size/2);g.append(symbol);
-    }
-    const label=svg("text",{"text-anchor":"middle",y:r+(big?32:24),"font-size":big?24:main?19:16});
-    label.textContent=clip(n.label,20);g.append(label);
+    const label=svg("text",{"text-anchor":"middle"});
+    label.textContent=clip(n.label,shown.length<18?40:26)+(n.versions.length&&enabled.has("previous")?" · "+idText(n):"");g.append(label);
     g.onpointerenter=ev=>{if(!ev.buttons&&ev.pointerType==="mouse"){
       for(const {a,b,line} of paths)if(a===n||b===n)line.classList.add("hot");
-      if(n!==selected&&(n.label.length>20||n.kind==="fact"||zoom<.58))tip(ev,n.label+"\n"+flavor(n));
+      if(n!==selected&&(n.label.length>26||label.style.visibility==="hidden"))tip(ev,n.label+"\n"+flavor(n));
     }};
     g.onpointerleave=()=>{paintSelection();hideTip();};
     g.onkeydown=ev=>{if(["Enter"," "].includes(ev.key)){ev.preventDefault();choose(n);}};
-    $("nodes").append(g);
+    if(main||n===selected)$("nodes").append(g);
+    else $("nodes").prepend(g);
   }
   position();paintSelection();if(reframe)fit();
 }
@@ -346,7 +448,7 @@ canvas.onpointermove=e=>{
   if(!drag.moved&&Math.hypot(dx,dy)<4)return;
   drag.moved=true;
   if(drag.n){
-    drag.n.x=drag.nx+dx/zoom;drag.n.y=drag.ny+dy/zoom;drag.n.pinned=true;position();
+    drag.n.x=drag.nx+dx/zoom;drag.n.y=drag.ny+dy/zoom;drag.n.pinned=true;position();labels();
   }else{tx=drag.tx+dx;ty=drag.ty+dy;transform();}
 };
 canvas.onpointerup=canvas.onpointercancel=e=>{
@@ -387,7 +489,8 @@ function search(){
   const matches=n=>[n.label,n.id,idText(n),n.key,n.description,n.body,...(n.aliases||[]).map(a=>a.text),
     ...(n.sections||[]).map(s=>s.label+" "+s.body),...(n.revisions||[]).map(r=>r.value+" "+r.evidence)]
     .some(s=>s?.toLowerCase().includes(text));
-  results=all.filter(matches).sort((a,b)=>Number(b.label.toLowerCase().includes(text))-Number(a.label.toLowerCase().includes(text))).slice(0,40);
+  results=all.filter(matches).sort((a,b)=>Number(b.label.toLowerCase().includes(text))-Number(a.label.toLowerCase().includes(text))
+    ||Number(a.kind==="previous")-Number(b.kind==="previous")).slice(0,40);
   for(const n of results)output.append(row(n,flavor(n),()=>openResult(n)));
   if(!results.length)output.append(el("p",null,"No matching memories"));
   else output.firstChild.classList.add("chosen");
@@ -419,6 +522,7 @@ document.onkeydown=e=>{
     if(e.key.toLowerCase()==="f")fit();
   }
 };
-selected=compact.matches?null:all[0];
+const overviewRoot=all.find(n=>n.kind==="active"&&n.live.length>=3&&n.live.length<=10&&n.live.some(l=>l.to.versions.length));
+selected=compact.matches?null:overviewRoot||all.find(n=>n.kind==="active")||all[0];
 refresh(true);
 new ResizeObserver(fit).observe($("space"));

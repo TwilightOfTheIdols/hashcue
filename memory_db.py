@@ -637,6 +637,22 @@ class MemoryStore:
             graph.describe(connection, ref)
             links = []
             current = ref if historical else graph.current(connection, ref)
+            meta = {}
+            if section_id is None:
+                # Return a direct route to the first version, even when more
+                # recent links fill the page. Whole-record edits have one parent.
+                original = current[0]
+                seen = set()
+                while original not in seen:
+                    seen.add(original)
+                    older = connection.execute(
+                        """SELECT target_memory_id FROM memory_links WHERE source_memory_id=?
+                           AND relation='supersedes' AND source_section_id IS NULL""", (original,)).fetchone()
+                    if not older:
+                        break
+                    original = older[0]
+                if original != current[0]:
+                    meta["original_id"] = original
             for edge, direction, neighbor in graph.neighbors(connection, ref, historical):
                 # Inherit live relationships, but only show the immediate version
                 # edge. Otherwise a long edit history crowds out the parent.
@@ -645,7 +661,7 @@ class MemoryStore:
                         and (direction == "incoming" or edge["source_memory_id"] != current[0])):
                     continue
                 if len(links) == limit:
-                    return {"links": links, "truncated": True}
+                    return {"links": links, "truncated": True, **meta}
                 result = graph.describe(connection, neighbor)
                 result.pop("text", None)
                 result.pop("body", None)
@@ -656,7 +672,7 @@ class MemoryStore:
                     if current_target != original:
                         item["current_target"] = graph.ref_dict(current_target)
                 links.append(item)
-            return {"links": links, "truncated": False}
+            return {"links": links, "truncated": False, **meta}
 
     def related(self, matches, limit=8):
         if not 1 <= limit <= 12:

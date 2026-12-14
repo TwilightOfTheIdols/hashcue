@@ -190,7 +190,7 @@ async def retrieval(folder):
     print("Identical ranked lists:", sum(a == b for a, b in zip(*ranked, strict=True)), "/", len(questions))
 
 
-async def run(args):
+async def run(args, *, scenarios=None, phase_name=None):
     folder = ROOT / args.run
     if args.mode == "score":
         events = [json.loads(line) for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -212,8 +212,10 @@ async def run(args):
     options = {"universal": True} if generic else {}
     if args.mode == "agent":
         request = json.load(sys.stdin)
+        if phase_name and request["phase"] != phase_name:
+            raise ValueError("Use the current phase.")
     for phase in (TASKS if args.mode == "local" else [request["phase"]]):
-        tasks = (NATURAL if original.get("natural") else TASKS)[phase]
+        tasks = (scenarios or (NATURAL if original.get("natural") else TASKS))[phase]
         store = MemoryStore(path)
         server = build_server(store, read_only=phase == "read", **options)
         prompt = (server.instructions if generic else chat.SYSTEM) + "\n" + COMMON
@@ -237,7 +239,7 @@ async def run(args):
                             result = {"error": str(exc)}
                         calls.append((name, arguments, result))
                     log(folder, dict(phase=phase, case=idx, calls=calls, answer=action.get("answer", ""),
-                                     state=audit(store) if phase != "read" else None))
+                                     state=audit(store) if phase != "read" and scenarios is None else None))
                     print(json.dumps(dict(case=idx, results=[r for _, _, r in calls])))
                 return
             for idx, msg in enumerate(tasks):

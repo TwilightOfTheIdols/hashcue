@@ -77,6 +77,30 @@ class MapTests(unittest.TestCase):
             db.execute("INSERT INTO memories VALUES (1,'Legacy')")
         self.assertEqual(read_database(self.path)["nodes"][0]["label"], "Legacy")
 
+    def test_universal_history_keeps_live_links_and_original_citations(self):
+        store = MemoryStore(self.path)
+        save = store.save_entry
+        parent = save("Podcast", "Trains")["memory_id"]
+        first = save("Guest", "10 am", part_of=parent)["memory_id"]
+        note = save("Minutes", "As originally booked")["memory_id"]
+        store.link((note, None), "derived_from", (first, None), "Source")
+        second = save("Guest", "11 am", edit_id=first)["memory_id"]
+        current = save("Guest", "12 pm", edit_id=second)["memory_id"]
+        updated = save("Podcast", "Night trains", edit_id=parent)["memory_id"]
+        held = save("Rumour", "Trip postponed", pending=True)["memory_id"]
+        data = read_database(self.path)
+        nodes = {n["memory_id"]: n for n in data["nodes"]}
+        self.assertEqual(nodes[first]["status"], "previous")
+        self.assertEqual(nodes[first]["currentId"], f"m{current}")
+        self.assertEqual(nodes[held]["status"], "pending")
+        self.assertEqual(nodes[current]["status"], "active")
+        live = next(e for e in data["edges"] if e["relation"] == "part_of")
+        self.assertEqual((live["source"],live["target"]), (f"m{current}",f"m{updated}"))
+        self.assertEqual(live["originalSource"], f"m{first}")
+        citation = next(e for e in data["edges"] if e["relation"] == "derived_from")
+        self.assertEqual(citation["target"], f"m{first}")
+        self.assertEqual(len([e for e in data["edges"] if e["relation"] == "supersedes"]), 3)
+
     def test_html_cannot_break_out_of_data_block(self):
         data = demo()
         data["nodes"][0]["label"] = '</script><script>alert("x")</script>'

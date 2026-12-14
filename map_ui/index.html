@@ -9,24 +9,24 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36" width="32" height="32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3.2"><path d="M15 5 8 31M28 5 21 31M5 13h26M3 23h26"/><circle cx="13" cy="13" r="3" fill="currentColor"/><circle cx="23" cy="23" r="3" fill="currentColor"/></svg>HashCue</div>
-  <div class="pageName">Memory map</div>
+  <div class="brand"><svg aria-hidden="true" viewBox="0 0 28 28" width="26" height="26" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.4"><path d="M11 3 6 25M22 3 17 25M4 10h21M2 18h21"/></svg>HashCue</div>
+  <span class="slash">/</span><div id="db"></div>
   <div id="finder">
     <div class="search" data-icon="search"><input id="query" aria-label="Search memories" placeholder="Search memories…" autocomplete="off"><kbd>/</kbd></div>
     <div id="suggest" hidden></div>
   </div>
-  <div id="db" data-icon="db"></div>
+  <nav>
+    <button id="graphBtn" data-icon="graph" aria-pressed="true">Map</button>
+    <button id="listBtn" data-icon="list" aria-pressed="false">List</button>
+  </nav>
   <button id="help" class="icon" aria-label="Map controls" title="Map controls" data-icon="help"></button>
 </header>
 <main>
   <div id="space">
     <div id="toolbar">
-      <nav class="tool">
-        <button id="graphBtn" data-icon="graph" aria-pressed="true">Graph</button>
-        <button id="listBtn" data-icon="list" aria-pressed="false">List</button>
-      </nav>
+      <div id="stats"></div>
       <button id="unfocus" hidden data-icon="x" class="tool">Exit focus</button>
-      <button id="filter" class="tool" data-icon="filter" aria-expanded="false">Filters</button>
+      <button id="filter" class="tool" data-icon="filter" aria-expanded="false">Display</button>
       <div id="filters" hidden></div>
     </div>
     <svg id="canvas" aria-label="Memory connections" role="group">
@@ -45,14 +45,14 @@
       </div>
     </footer>
   </div>
-  <aside id="details" aria-label="Node details" hidden></aside>
+  <aside id="details" aria-label="Memory details" hidden></aside>
 </main>
 <dialog id="guide">
   <button class="icon" data-icon="x" id="dismiss" aria-label="Close"></button>
   <h2>Explore the map</h2>
   <p id="summary"></p>
   <p>Drag the canvas to pan, drag a node to reposition it, and scroll or pinch to zoom. Select a node for its history and connections. Hover over a line to read its evidence.</p>
-  <p>Collections contain other memories. Lines come from stored links and person IDs. Pending observations stay separate. Positions are visual only.</p>
+  <p>Larger points have more connections. Solid lines show relationships. Dashed lines lead to earlier versions. Display controls which states are visible. Search includes every version.</p>
   <p id="limit"></p>
   <div class="shortcuts"><kbd>/</kbd> Search <kbd>F</kbd> Fit graph <kbd>Esc</kbd> Close</div>
 </dialog>

@@ -62,6 +62,8 @@ class Entries(unittest.TestCase):
         self.assertEqual(db.read(first)["body"], "Room 100")
         self.assertEqual(db.read(first, historical=True)["body"], "Room 0")
         links = db.links(current, limit=2)
+        self.assertEqual(links["original_id"], first)
+        self.assertEqual(db.links(current, limit=1)["original_id"], first)
         self.assertFalse(links["truncated"])
         self.assertCountEqual([e["neighbor"]["memory_id"] for e in links["links"]], [previous, parent])
         self.assertEqual(db.links(parent)["links"][0]["neighbor"]["memory_id"], current)
@@ -165,6 +167,26 @@ class Entries(unittest.TestCase):
 
 
 class UniversalClient(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_journal_date_and_first_version(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "journal.db"
+        self.enterContext(patch("memory_db.embed", return_value=[[1, 0]]))
+        store = memory_db.MemoryStore(path)
+        for i in range(1, 15):
+            store.save_entry(f"Trip · 2025-05-{i:02d}", "Train notes")
+        start = store.save_entry("Studio", "Birch")["memory_id"]
+        mid = store.save_entry("Studio", "Alder", edit_id=start)["memory_id"]
+        now = store.save_entry("Studio", "Cedar", edit_id=mid)["memory_id"]
+        server = build_server(store, read_only=True, universal=True)
+        async with create_connected_server_and_client_session(server) as client:
+            hits = await memory_call(client, "recall", {"query": "Trip on 2025-05-13?"})
+            self.assertEqual(hits["matches"][0]["title"], "Trip · 2025-05-13")
+            # Dates are a preference. Dated subjects might not mention the literal day.
+            self.assertTrue((await memory_call(client, "recall", {"query": "home on 2025-11-25?"}))["matches"])
+            record = await memory_call(client, "read", {"memory_id": now})
+            self.assertEqual(record["original_id"], start)
+            original = await memory_call(client, "read", {"memory_id": record["original_id"], "historical": True})
+            self.assertEqual(original["body"], "Birch")
+
     def test_successful_retry_receipt_keeps_unrelated_errors(self):
         args = {"title": "Trip", "content": "Friday"}
         calls = [("remember", {**args, "corrects_id": 2}, {"error": "Use edit_id"}),

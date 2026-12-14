@@ -4,6 +4,8 @@ import memory_graph as graph
 GUIDE = (
     "Use remember for any subject, recall to find IDs, and read to verify content and links. "
     "For edits, recall and read first, then pass edit_id and complete updated content. "
+    "Reuse the same edit_id and title for every change on a dated timeline, with valid_from. "
+    "For a named item or unique code, check for an existing record before creating another. "
     "For links, recall the parent first. Never guess an ID. Pending items are unconfirmed."
 )
 

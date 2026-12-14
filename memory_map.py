@@ -34,7 +34,8 @@ def snapshot(db):
             continue
         kind = "pending" if record.get("status") == "pending" else "memory"
         node(f"m{row['id']}", row["title"], kind, description=record.get("description"),
-             body=record.get("body"), sections=[], aliases=[], memory_id=row["id"])
+             body=record.get("body"), sections=[], aliases=[], memory_id=row["id"],
+             created=record.get("created_at"), status=record.get("status", "active"))
     if "sections" in tables:
         for row in db.execute("SELECT * FROM sections ORDER BY id"):
             nodes[f"m{row['memory_id']}"]["sections"].append(dict(row))
@@ -82,7 +83,31 @@ def snapshot(db):
             mid = dict(row).get("memory_id")
             nodes.pop(f"m{mid}", None)
             node(f"u{row['id']}", row["subject"], "pending", description=row["property_name"],
-                 body=row["evidence"], candidates=json.loads(row["candidates"]), memory_id=mid)
+                 body=row["evidence"], candidates=json.loads(row["candidates"]), memory_id=mid,
+                 status="pending", created=row["created_at"])
+    # Keep the stored endpoints for inspection. Live relationships follow edits,
+    # while citations and version edges still point at the exact original.
+    successors = {e["target"]: e["source"] for e in edges if e["relation"] == "supersedes"
+                  and e.get("targetSection") is None and e.get("sourceSection") is None}
+    resolved = {}
+    for uid, item in nodes.items():
+        item.setdefault("status", "active")
+        if uid in successors:
+            item["status"] = "previous"
+            path, end = set(), uid
+            while end in successors and end not in resolved:
+                if end in path:
+                    raise ValueError("Cycle in the correction history.")
+                path.add(end)
+                end = successors[end]
+            resolved.update(dict.fromkeys(path, resolved.get(end, end)))
+            item["currentId"] = resolved[uid]
+    for e in edges:
+        if e["relation"] in ("part_of", "references", "property"):
+            for side in ("source", "target"):
+                if e[side] in resolved:
+                    e["original" + side.title()] = e[side]
+                    e[side] = resolved[e[side]]
     return dict(nodes=list(nodes.values()), edges=edges)
 
 

@@ -1,4 +1,5 @@
 import argparse
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -132,7 +133,11 @@ def register_universal(server, store, read_only):
         from memory_safety import single_query_identifier
         identifier = single_query_identifier(query, query)
         anchors = validate_anchors([identifier] if identifier else [])
-        hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=anchors)
+        # A date is a ranking hint. A timeline may answer it without the
+        # literal date appearing anywhere in the text of its primary cue.
+        dates = set(re.findall(r"(?<!\w)\d{4}-\d{2}-\d{2}(?!\w)", query))
+        hints = list(dates) if len(dates) == 1 and not anchors else anchors
+        hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=hints)
         result = screen_candidates(store, hits, anchors)
         return {"matches": [{k: r[k] for k in ("memory_id", "title", "section", "exact_nickname") if k in r}
                             for r in result["matches"]]}
@@ -140,7 +145,7 @@ def register_universal(server, store, read_only):
     @server.tool(structured_output=True)
     def read(memory_id: int, historical: bool = False, valid_at: str | None = None,
              known_at: str | None = None) -> dict[str, Any]:
-        """Read content and links. For an original version use its ID and historical=true. Dates select effective and knowledge time."""
+        """Read content and links. For the first version, use original_id and historical=true. Dates select effective and knowledge time."""
         entry = store.read(memory_id, historical=historical, valid_at=valid_at, known_at=known_at)
         if entry.get("status") == "unknown":
             return {"status": "unknown"}
@@ -151,6 +156,8 @@ def register_universal(server, store, read_only):
                               for e in links["links"]]
             if links["truncated"]:
                 entry["more_links"] = True
+            if "original_id" in links:
+                entry["original_id"] = links["original_id"]
         return {k: v for k, v in entry.items() if v not in ([], None) and k not in ("fact_key", "value")}
 
     if read_only:

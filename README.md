@@ -38,24 +38,28 @@ schema changes or model calls. Refresh the browser to pick up new writes.
 
 Drag the background to pan, scroll to zoom, and drag nodes to rearrange
 them for this session. Press `/` to search and `F` to fit. Select a node for
-its content, connections and history. **Focus on node** isolates immediate
+its content, connections and history. **Focus on memory** isolates immediate
 neighbors. Use **List** to browse disconnected records.
 
-- `M-001` denotes memory ID 1, including a fact series. `P-001` denotes
-  person ID 1. `U-001` denotes unresolved observation ID 1.
-- A collection is a memory with incoming `part_of` links. Lines show
-  stored links and person-to-property IDs. Section links appear between
-  their parent records with section numbers on hover. The view retains
-  original endpoints and correction links. Proximity has no semantic meaning.
-- Example coordinates are curated. Real databases use a force-directed
-  layout. The graph draws up to 120 nodes at a time, prioritizing the
-  selected neighborhood. Search and List use the whole snapshot. Very
+- Current, pending and earlier are states. **Display** changes visibility.
+  The inspector includes each version's text and links to the original.
+- `M-001` denotes memory ID 1. Older databases without universal IDs and
+  the demo can still show legacy person and observation IDs.
+- Live relationships follow corrections. Citations retain original endpoints.
+  Section links appear between their parent records with section numbers on hover.
+  Proximity has no semantic meaning.
+- Example coordinates are curated. The graph groups connected memories and
+  draws up to 600 points at a time, prioritizing the selected neighborhood.
+  Search includes the whole snapshot. List respects the active filters. Very
   large stores can be slow because all text and revisions load into memory.
 
 For a standalone snapshot, append `--export my-map.html` with a new filename.
 **Keep private exports private.** The HTML embeds the database text,
 including prior revisions and unresolved reports. The local server only
 listens on loopback. Other local processes can access it while it runs.
+
+See [the simulated year](docs/year-simulation.md) for a longer test with
+Luna agents and daily journal imports.
 
 ## Connect an MCP client
 
