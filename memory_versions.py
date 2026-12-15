@@ -180,11 +180,11 @@ def describe(db, row, known, history=False):
                 out["valid_until"] = adjacent["valid_from"]
     out["original_revision_id"] = original(db, mid, known) or rid
     if history:
-        entries = db.execute("""SELECT revision_id,valid_from,valid_until,recorded_at,corrects_id
+        entries = db.execute("""SELECT revision_id,valid_from,valid_until,recorded_at,corrects_id,title,body
             FROM entry_versions WHERE memory_id=? AND recorded_at<=? ORDER BY recorded_at""",
             (mid, known)).fetchall()
         out["history"] = [dict(e) for e in entries] or [{k:row[k] for k in
-                          ("revision_id","valid_from","recorded_at","valid_until","corrects_id")}]
+                          ("revision_id","valid_from","recorded_at","valid_until","corrects_id","title","body")}]
         corrections = {e["corrects_id"]: e["revision_id"] for e in entries if e["corrects_id"]}
         following = None
         for entry in sorted(out["history"], key=lambda e: e["valid_from"], reverse=True):

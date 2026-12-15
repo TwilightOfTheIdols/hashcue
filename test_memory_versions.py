@@ -32,10 +32,12 @@ class VersionTests(unittest.TestCase):
         fixed = self.write("Home", "Paris", edit_id=mid, valid_from="2024-01-01",
                            corrects_id=late["revision_id"])
         now = self.read(mid, history=True)
-        self.assertEqual(len(now["history"]), 4)
+        self.assertEqual([e["body"] for e in now["history"]], ["London", "Tokyo", "Lyon", "Paris"])
         self.assertEqual(now["history"][0]["valid_until"], fixed["valid_from"])
         self.assertEqual(now["history"][2]["corrected_by"], fixed["revision_id"])
-        self.assertNotIn("corrected_by", self.read(mid, known_at=late["recorded_at"], history=True)["history"][2])
+        before = self.read(mid, known_at=late["recorded_at"], history=True)["history"]
+        self.assertEqual([e["body"] for e in before], ["London", "Tokyo", "Lyon"])
+        self.assertNotIn("corrected_by", before[2])
         self.assertEqual(now["body"], "Paris")
         self.assertEqual(now["revision_id"], fixed["revision_id"])
         self.assertEqual(self.read(mid, revision_id=now["previous_revision_id"])["body"], "London")
@@ -47,6 +49,21 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(self.read(mid, known_at="2010-01-01", history=True), {"status":"unknown"})
         self.assertEqual(self.read(mid, revision_id=future["revision_id"], known_at=first["recorded_at"]),
                          {"status":"unknown"})
+
+    def test_history_keeps_each_title_and_body_even_before_first_effective_date(self):
+        mid = self.write("Desk", "Elm")["memory_id"]
+        self.write("Office", "Oak", edit_id=mid)
+        past = self.read(mid, valid_at="2001-01-01", history=True)
+        self.assertEqual(past["status"], "unknown")
+        self.assertNotIn("body", past)
+        self.assertEqual([(e["title"], e["body"]) for e in past["history"]],
+                         [("Desk", "Elm"), ("Office", "Oak")])
+
+    def test_history_of_unversioned_note(self):
+        with closing(self.store.connect()) as db, db:
+            mid = db.execute("INSERT INTO memories(title,body) VALUES ('Desk','Elm')").lastrowid
+        entry, = self.read(mid, history=True)["history"]
+        self.assertEqual((entry["revision_id"], entry["title"], entry["body"]), (mid, "Desk", "Elm"))
 
     def test_ordinary_note_scheduling_and_search(self):
         a = self.write("Route", "West")
@@ -173,6 +190,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             query = await memory_call(client,"recall",dict(query="Interview"))
             self.assertEqual(query["matches"], [dict(memory_id=mid,title="Interview")])
             now = await memory_call(client,"read",dict(memory_id=mid))
+            self.assertNotIn("history", now)
+            both = await memory_call(client, "read", dict(memory_id=mid, history=True))
+            self.assertEqual([e["body"] for e in both.pop("history")], ["Elm", "Ash"])
+            self.assertEqual(both, now)
             past = await memory_call(client,"read",dict(memory_id=mid,revision_id=now["previous_revision_id"]))
             self.assertEqual(past["body"],"Elm")
             self.assertEqual(past["next_revision_id"],two["revision_id"])

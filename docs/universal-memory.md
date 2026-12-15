@@ -72,13 +72,17 @@ Suppose memory 3 originally said Birch Room. It moved to Alder Room and a later 
 | --- | --- |
 | What is the current booking? | `{"memory_id":3}` |
 | What did the first save say? | `{"memory_id":3,"historical":true}` |
-| Which writes were recorded, including mistakes? | `{"memory_id":3,"history":true}` |
+| What did each version say, including mistakes? | `{"memory_id":3,"history":true}` |
 | What did revision 92 say? | `{"memory_id":3,"revision_id":92}` |
 | What was scheduled for May 15, as of April 30? | `{"memory_id":3,"valid_at":"2030-05-15","known_at":"2030-04-30"}` |
 
-Pass `previous_revision_id` or `next_revision_id` back as `revision_id` alongside the same memory ID. Neighbors follow effective dates, so a late correction can change the path. Explicit history lists writes in recording order and includes corrected revisions. An exact revision can still be opened after a correction. A knowledge cutoff hides all later writes. If the effective date is omitted it defaults to the knowledge cutoff, which defaults to now. Dates mean midnight UTC. Supply an ISO timestamp with an offset for finer precision.
+Use `history=true` to compare versions in one read. The top-level fields describe the selected state. Each history item includes its own title, body, dates and revision ID, in recording order. This includes corrected mistakes and scheduled changes. A knowledge cutoff hides all later writes. If nothing was effective at the requested date, the result can be `unknown` even when history contains other versions.
+
+For a long history, request a single version with `revision_id` to keep the response small. Pass `previous_revision_id` or `next_revision_id` back as `revision_id` alongside the same memory ID. Neighbors follow effective dates, so a late correction can change the path. An exact revision can still be opened after a correction. If the effective date is omitted it defaults to the knowledge cutoff, which defaults to now. Dates mean midnight UTC. Supply an ISO timestamp with an offset for finer precision.
 
 Every ordinary edit takes effect when recorded unless you specify `valid_from`. A scheduled change can be inspected immediately, and becomes current on its effective date. Supply `corrects_id` and `valid_from` together to replace an erroneous transition. Entries created with `valid_from` use the existing timeline index. Keep their title fixed and descriptive because search indexes that title. Search finds current candidates. Apply time filters in `read`.
+
+See the [Luna history trial](history-results.md) for answer quality and token costs on short and long histories.
 
 ## Links and citations
 

@@ -145,7 +145,7 @@ def register_universal(server, store, read_only):
     @server.tool(structured_output=True)
     def read(memory_id: int, historical: bool = False, valid_at: str | None = None,
              known_at: str | None = None, revision_id: int | None = None, history: bool = False) -> dict[str, Any]:
-        """Read current content and links. Follow previous_revision_id or next_revision_id with revision_id. historical=true opens the original. history lists writes. valid_at selects effective time and known_at limits knowledge."""
+        """Read current content and links. Use history=true for current and past text together, including corrections. historical=true opens the original. revision_id selects one write. valid_at selects effective time and known_at limits knowledge."""
         return store.read_entry(memory_id, revision_id=revision_id, valid_at=valid_at, known_at=known_at,
                                 history=history, historical=historical)
 
