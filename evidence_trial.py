@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import memory_chat
-from agent_workflow import ROOT, run
+from agent_workflow import ROOT, revision_ranking, run
 from evidence_cases import CASES, populate
 from memory_db import MemoryStore, QUERY_INSTRUCTION, decode_vector, embed, unit_vector
 from memory_safety import single_query_identifier
@@ -132,7 +132,7 @@ async def agent(args, folder):
             return previous(store, result)
         return result
 
-    with patch.object(memory_chat, "memory_call", call):
+    with revision_ranking(False), patch.object(memory_chat, "memory_call", call):
         await run(args, scenarios={"read": [CASES[i][1] for i in order(args.label)]}, phase_name="read")
 
 

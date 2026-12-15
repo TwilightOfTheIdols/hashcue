@@ -156,8 +156,14 @@ def matching_title(db, title, status, *, include_managed=False):
     return list((upcoming | current).values())
 
 
-def check_revision(active, expected):
+def check_revision(active, expected, valid_from=None):
     if expected is not None and (not active or active["revision_id"] != expected):
+        if valid_from and not active:
+            raise ValueError("No state at valid_from. Check history before inserting an earlier state "
+                             "without expected_revision_id.")
+        if valid_from:
+            raise ValueError("Revision mismatch at valid_from. Read with valid_at set to that date "
+                             "and verify its revision_id before editing.")
         raise ValueError("The memory changed. Read the current revision before editing.")
 
 

@@ -24,6 +24,11 @@ The experimental menu has three tools. Agents can save, link, revise and
 retrieve entries without assigning categories. The benchmark checks saved
 rows and links separately from search rankings and agent answers.
 
+In the [Luna handoff trial](docs/life-results.md), agents built two empty
+archives through four sessions each. New dated universal entries now index
+their values for semantic search. See [indexing existing entries](docs/universal-memory.md#searching-revisions)
+for older databases.
+
 Before creating a new memory, universal `remember` checks for existing
 subjects. A [review response](docs/universal-memory.md#reviewing-a-proposed-save)
 returns up to three candidates and leaves the archive unchanged. The agent

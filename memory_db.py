@@ -127,9 +127,14 @@ def insert_record(connection, title, sections, description, body, texts, vectors
     return memory_id, section_ids[1:]
 
 
-def pack_search_matrix(rows):
+def pack_search_matrix(rows, revisions=()):
     groups = np.asarray([row["memory_id"] for row in rows])
     starts = np.r_[0, np.flatnonzero(groups[1:] != groups[:-1]) + 1]
+    if revisions:
+        # Each dated value competes as a primary result for the same title cue.
+        # recall already deduplicates permanent IDs after ranking.
+        starts = np.r_[starts, np.arange(len(rows), len(rows) + len(revisions))]
+        rows.extend(revisions)
     cue_ids = [row["id"] for row in rows]
     matrix = np.stack([decode_vector(row["vector"]) for row in rows])
     aliases = AliasLookup()
@@ -365,8 +370,18 @@ class MemoryStore:
                         raise ValueError("Use the section editor for a memory with sections.")
             if key and key.startswith("@person/"):
                 raise ValueError("Use the person resolver for managed observations.")
-        text = title if start and edit_id is None else f"{title}\n{content}"
-        vector = None if pending or key else unit_vector(embed([text])[0])
+        body_text = f"{title}\n{content}"
+        new_timeline = start is not None and edit_id is None
+        text = title if new_timeline else body_text
+        vector = dated_vector = None
+        if new_timeline:
+            # Keep title-only duplicate detection. Batch both keys in one request.
+            vector, value = map(unit_vector, embed([title, body_text]))
+            dated_vector = encode_vector(value)
+        elif key and key.startswith("@memory/"):
+            dated_vector = encode_vector(unit_vector(embed([body_text])[0]))
+        elif not pending and not key:
+            vector = unit_vector(embed([text])[0])
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             def finish(mid, rev, outcome):
@@ -455,7 +470,7 @@ class MemoryStore:
                             and (not start or active["valid_from"] == start)
                             and (not corrects_id or active["corrects_id"] == corrects_id)):
                         return finish(canonical, active, "already_saved")
-                    versions.check_revision(active, expected_revision_id)
+                    versions.check_revision(active, expected_revision_id, start)
                     if mid != canonical and mid != latest["revision_id"]:
                         raise ValueError("Stale revision. Read the permanent memory ID before editing.")
                     if corrects_id is not None:
@@ -478,10 +493,13 @@ class MemoryStore:
                 now = versions.clock(db)
                 if not start or expected_revision_id is not None:
                     active = temporal.at(db, mid, start or now, now)
-                    versions.check_revision(active, expected_revision_id)
+                    versions.check_revision(active, expected_revision_id, start)
                     if not start and active and active["value"] == content:
                         return finish(mid, active, "already_saved")
                 revision = temporal.append(db, mid, content, start or now, None, content, corrects_id)
+                if dated_vector is not None:
+                    db.execute("INSERT OR IGNORE INTO revision_vectors VALUES (?,?)",
+                               (revision["revision_id"], dated_vector))
                 return finish(mid, revision, revision["status"])
             return finish(mid, versions.register(db, mid, mid), status)
 
@@ -889,21 +907,57 @@ class MemoryStore:
             lookup = cache[1]
         return set.intersection(*(lookup.get(token, set()) for token in wanted))
 
-    def _search_matrix(self, connection, primary_only=False):
+    def index_revisions(self):
+        """Backfill dated universal values explicitly. Opening a store stays offline."""
+        with closing(self.connect()) as db:
+            after = 0
+            while True:
+                batch = db.execute("""
+                    SELECT r.revision_id, m.title, r.value FROM fact_revisions r
+                    JOIN memories m ON m.id=r.memory_id
+                    JOIN fact_series f ON f.memory_id=r.memory_id
+                    LEFT JOIN revision_vectors v ON v.revision_id=r.revision_id
+                    WHERE r.revision_id>? AND f.fact_key GLOB '@memory/*'
+                      AND m.status='active' AND v.revision_id IS NULL
+                    ORDER BY r.revision_id LIMIT 8""", (after,)).fetchall()
+                if not batch:
+                    return db.total_changes
+                after = batch[-1][0]
+                vectors = embed([f"{title}\n{value}" for _, title, value in batch])
+                with db:
+                    db.executemany("INSERT OR IGNORE INTO revision_vectors VALUES (?,?)",
+                                   [(r[0], encode_vector(unit_vector(v))) for r, v in zip(batch, vectors, strict=True)])
+
+    def _search_matrix(self, connection, primary_only=False, *, revisions=False):
         # The memory API only appends cues. A new cue ID invalidates the snapshot.
         version = connection.execute("SELECT max(id) FROM cues").fetchone()[0]
         if version is None:
             return None
-        cached = self._search_cache.get(primary_only)
-        if cached is not None and cached[0] == version:
+        now = versions.clock(connection) if revisions else None
+        if revisions:
+            version = (version, connection.execute("SELECT count(*) FROM revision_vectors").fetchone()[0])
+        cache_key = (primary_only, revisions)
+        cached = self._search_cache.get(cache_key)
+        if cached and cached[0] == version and (not cached[2] or now < cached[2]):
             return cached[1]
         rows = connection.execute(
             """SELECT id, memory_id, vector, CASE WHEN source IS NOT NULL THEN cue_text END AS alias
                FROM cues WHERE ? = 0 OR section_id IS NULL OR source IS NOT NULL
                ORDER BY memory_id, section_id IS NOT NULL OR source IS NOT NULL, id""", (primary_only,),
         ).fetchall()
-        index = pack_search_matrix(rows)
-        self._search_cache[primary_only] = (version, index)
+        extra, expiry = [], None
+        if revisions:
+            for row in connection.execute("""
+                SELECT c.id, v.vector, NULL AS alias, r.valid_from FROM revision_vectors v
+                JOIN fact_revisions r USING(revision_id)
+                JOIN cues c ON c.memory_id=r.memory_id AND c.section_id IS NULL AND c.source IS NULL
+                ORDER BY r.revision_id"""):
+                if row["valid_from"] <= now:
+                    extra.append(row)
+                elif not expiry or row["valid_from"] < expiry:
+                    expiry = row["valid_from"]
+        index = pack_search_matrix(rows, extra)
+        self._search_cache[cache_key] = (version, index, expiry)
         return index
 
     def _candidate_matrix(self, connection, backend, vectors, query, strategy, adaptive, limit):
@@ -955,7 +1009,7 @@ class MemoryStore:
         with closing(self.connect()) as connection:
             if search_backend == "exact":
                 connection.execute("BEGIN")
-                index = self._search_matrix(connection, primary_only)
+                index = self._search_matrix(connection, primary_only, revisions=primary_only and permanent_ids)
                 if index is None:
                     return []
                 if anchors:

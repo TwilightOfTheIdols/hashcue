@@ -4,7 +4,7 @@ from contextlib import closing
 import json
 from unittest.mock import patch
 
-from agent_workflow import ROOT
+from agent_workflow import ROOT, revision_ranking
 from evidence_trial import Evidence, GROUPS, ISOLATED, order
 from memory_db import MemoryStore, QUERY_INSTRUCTION, embed
 
@@ -41,7 +41,7 @@ def probes(folder):
         ranks = []
         def cached(batch):
             return [vectors[t] for t in batch]
-        with patch("memory_db.embed", cached), patch("evidence_trial.embed", cached):
+        with revision_ranking(False), patch("memory_db.embed", cached), patch("evidence_trial.embed", cached):
             for title, q in cases:
                 results = (store.recall(q, primary_only=True, permanent_ids=True), view.search(q)["matches"])
                 rank = [next((i for i, hit in enumerate(hits, 1) if hit["title"] == title), 0)

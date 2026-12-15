@@ -24,6 +24,44 @@ class VersionTests(unittest.TestCase):
         self.write = self.store.save_entry
         self.read = self.store.read_entry
 
+    def test_revision_ranking_keeps_current_identity_and_invalidates_cached_search(self):
+        mid = self.write("Office", "Bristol", valid_from="2020-03-01")["memory_id"]
+        self.write("Cafe", "next door")
+        def matching(body):
+            # Fix query direction so a particular revision is the strongest hit.
+            with patch("memory_db.embed", return_value=distinct_vectors(["Office\n" + body])):
+                return self.store.recall(body, primary_only=True, permanent_ids=True)
+        self.assertEqual(matching("Bristol")[0]["score"], 1)
+        other = MemoryStore(self.path)
+        other.save_entry("Office", "York", edit_id=mid, valid_from="2021-01-01")
+        for query in ("Bristol", "York"):
+            hits = matching(query)
+            self.assertEqual([r["memory_id"] for r in hits].count(mid), 1)
+            self.assertEqual((hits[0]["memory_id"], hits[0]["version"], hits[0]["score"]), (mid, 2, 1))
+        self.assertEqual(self.read(mid)["body"], "York")
+
+    def test_future_vector_only_ranks_when_effective(self):
+        self.write("Depot", "past", valid_from="2020-01-01")
+        self.write("Depot", "future", edit_id=1, valid_from="2099-01-01")
+        with patch("memory_db.embed", return_value=distinct_vectors(["Depot\nfuture"])):
+            def rank():
+                return self.store.recall("future", primary_only=True, permanent_ids=True)[0]["score"]
+            self.assertLess(rank(), 1)
+            with patch("memory_versions.clock", return_value="2100-01-01T00:00:00.000000Z"):
+                self.assertEqual(rank(), 1)
+
+    def test_legacy_indexing_is_explicit_idempotent_and_skips_other_series(self):
+        self.write("Office", "Rome", valid_from="2020-01-01")
+        self.store.record_fact("private.city", "Bath", "2021-01-01", "Relocated")
+        with closing(self.store.connect()) as db, db:
+            db.execute("DROP TABLE revision_vectors")
+        with patch("memory_db.embed", side_effect=distinct_vectors) as service:
+            store = MemoryStore(self.path)
+            service.assert_not_called()
+            self.assertEqual(store.index_revisions(), 1)
+            self.assertEqual(store.index_revisions(), 0)
+            service.assert_called_once_with(["Office\nRome"])
+
     def test_forward_backward_and_late_correction(self):
         first = self.write("Home", "London", valid_from="2020-01-01")
         mid = first["memory_id"]
@@ -49,6 +87,22 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(self.read(mid, known_at="2010-01-01", history=True), {"status":"unknown"})
         self.assertEqual(self.read(mid, revision_id=future["revision_id"], known_at=first["recorded_at"]),
                          {"status":"unknown"})
+
+    def test_dated_edit_conflicts_point_to_effective_state(self):
+        first = self.write("Home", "Bath", valid_from="2021-01-01")
+        mid = first["memory_id"]
+        current = self.write("Home", "Wells", edit_id=mid, valid_from="2024-01-01")
+        guard = current["revision_id"]
+        with self.assertRaisesRegex(ValueError, "No state at valid_from"):
+            self.write("Home", "York", edit_id=mid, valid_from="2020-01-01", expected_revision_id=guard)
+        with self.assertRaisesRegex(ValueError, "valid_at"):
+            self.write("Home", "Hull", edit_id=mid, valid_from="2022-01-01", expected_revision_id=guard)
+        self.assertEqual(self.read(mid)["versions"], 2)
+        self.write("Home", "York", edit_id=mid, valid_from="2020-01-01")
+        past = self.read(mid, valid_at="2022-01-01")
+        self.write("Home", "Hull", edit_id=mid, valid_from="2022-01-01", expected_revision_id=past["revision_id"])
+        self.assertEqual(self.read(mid, valid_at="2022-02-01")["body"], "Hull")
+        self.assertEqual(self.read(mid)["revision_id"], guard)
 
     def test_positions_follow_recording_order_and_knowledge_cutoff(self):
         # Interleaved timelines give revision IDs different from their positions.

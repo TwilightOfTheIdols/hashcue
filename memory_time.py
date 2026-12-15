@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS fact_revisions (
 );
 CREATE INDEX IF NOT EXISTS fact_by_series_time
     ON fact_revisions(memory_id, valid_from, recorded_at);
+CREATE TABLE IF NOT EXISTS revision_vectors (
+    revision_id INTEGER PRIMARY KEY REFERENCES fact_revisions(revision_id),
+    vector BLOB NOT NULL
+);
 """
 
 

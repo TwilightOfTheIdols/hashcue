@@ -14,11 +14,20 @@ from unittest.mock import patch
 from mcp.shared.memory import create_connected_server_and_client_session
 
 import memory_chat as chat
-from memory_db import MemoryStore
+from memory_db import MemoryStore, pack_search_matrix
 from memory_server import build_server
 from ollama_local import embed, post_ollama
 
 ROOT = Path(__file__).resolve().parent / ".stress" / "workflow"
+
+
+def revision_ranking(enabled):
+    """Control uses identical data, MCP tools and filters, omitting only the dated vectors."""
+    def titles_only(rows, revisions=()):
+        return pack_search_matrix(rows)
+    return patch("memory_db.pack_search_matrix", pack_search_matrix if enabled else titles_only)
+
+
 TASKS = {
     "build": [
         "Remember a project titled Harbor Lights. It is a documentary about small fishing ports.",
