@@ -511,6 +511,7 @@ class MemoryStore:
                                 "history": versions.describe(db, original, known, True)["history"]}
                 return {"status": "unknown"}
             entry = versions.describe(db, row, known, history)
+            entry.update(versions.position(db, mid, row["recorded_at"], known, dated=bool(key)))
             if not key:
                 explicit = revision_id is not None or valid_at is not None or known_at is not None
                 head = versions.latest(db, mid)
@@ -1056,6 +1057,7 @@ class MemoryStore:
                 ref = (row["memory_id"], row["section_id"])
                 if row["starts_at"] and row["starts_at"] > now:
                     continue
+                state = None
                 if row["identity_id"] and ref[1] is None:
                     state = versions.point(connection, row["identity_id"], now, now)
                     if not state:
@@ -1065,8 +1067,10 @@ class MemoryStore:
                     resolved = graph.current(connection, ref) if has_corrections else ref
                 if resolved[0] in seen_memories:
                     continue
-                if row["fact_key"] and temporal.at(connection, ref[0], now, now) is None:
-                    continue
+                if row["fact_key"]:
+                    state = temporal.at(connection, ref[0], now, now)
+                    if state is None:
+                        continue
                 seen_memories.add(resolved[0])
                 match = {
                     "memory_id": row["memory_id"], "title": row["title"], "score": round(float(ranking[group]), 4),
@@ -1093,6 +1097,9 @@ class MemoryStore:
                         match["matched_cue"] = replacement.get("section", replacement["title"])
                 if permanent_ids:
                     match["memory_id"] = versions.root(connection, resolved[0])
+                    match.update(versions.position(connection, match["memory_id"],
+                                                   state["recorded_at"] if state else now, now,
+                                                   dated=bool(row["fact_key"])))
                 if group in exact:
                     match["exact_nickname"] = True
                 elif strategy == "shortlist":

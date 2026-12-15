@@ -139,7 +139,7 @@ def register_universal(server, store, read_only):
         hints = list(dates) if len(dates) == 1 and not anchors else anchors
         hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=hints, permanent_ids=True)
         result = screen_candidates(store, hits, anchors)
-        return {"matches": [{k: r[k] for k in ("memory_id", "title", "section", "exact_nickname") if k in r}
+        return {"matches": [{k: r[k] for k in ("memory_id", "title", "version", "versions", "section", "exact_nickname") if k in r}
                             for r in result["matches"]]}
 
     @server.tool(structured_output=True)

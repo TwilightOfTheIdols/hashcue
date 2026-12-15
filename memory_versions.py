@@ -167,6 +167,17 @@ def original(db, mid, known):
     return first[0] if first else None
 
 
+def position(db, mid, recorded, known, *, dated):
+    """One-based write order, including mistakes and scheduled writes known at the cutoff."""
+    table = "fact_revisions" if dated else "note_versions"
+    ordinal, total = db.execute(f"""
+        SELECT count(*) FILTER (WHERE recorded_at <= ?), count(*)
+        FROM {table} WHERE memory_id = ? AND recorded_at <= ?
+    """, (recorded, mid, known)).fetchone()
+    # Legacy singletons have no row in either revision table.
+    return {"version": ordinal if total else 1, "versions": total or 1}
+
+
 def describe(db, row, known, history=False):
     mid, rid = row["memory_id"], row["revision_id"]
     args = (mid, known)

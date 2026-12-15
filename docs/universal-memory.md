@@ -66,6 +66,8 @@ Two new GPT-6-Luna participants edited and read a copy of the prior handoff's bu
 
 ## Moving through time
 
+Universal recall matches and successful reads include `version` and `versions`. A result with `"version": 2, "versions": 5` shows the second of five recorded writes to that memory. The count includes scheduled changes and corrected mistakes known at the selected cutoff. A later write can take effect earlier, so the highest number need not be current. Use `revision_id` to open a specific write. The position is only a display hint. See the [Luna comparison](version-results.md).
+
 Suppose memory 3 originally said Birch Room. It moved to Alder Room and a later edit changed the time. These are example arguments to `read`.
 
 | Question | Arguments |

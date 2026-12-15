@@ -50,6 +50,26 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(self.read(mid, revision_id=future["revision_id"], known_at=first["recorded_at"]),
                          {"status":"unknown"})
 
+    def test_positions_follow_recording_order_and_knowledge_cutoff(self):
+        # Interleaved timelines give revision IDs different from their positions.
+        self.write("City", "Rome", valid_from="2020-01-01")
+        mid = self.write("Desk", "Elm", valid_from="2020-01-01")["memory_id"]
+        future = self.write("Desk", "Oak", edit_id=mid, valid_from="2099-01-01")
+        late = self.write("Desk", "Ash", edit_id=mid, valid_from="2023-01-01")
+        self.write("Desk", "Fir", edit_id=mid, valid_from="2023-01-01", corrects_id=late["revision_id"])
+        for options, expected in [
+            ({}, (4, 4)),
+            ({"known_at": future["recorded_at"]}, (1, 2)),
+            ({"valid_at": "2099-01-01"}, (2, 4)),
+            ({"revision_id": late["revision_id"]}, (3, 4)),
+            ({"known_at": late["recorded_at"], "history": True}, (3, 3)),
+        ]:
+            state = self.read(mid, **options)
+            self.assertEqual((state["version"], state["versions"]), expected)
+        hits = self.store.recall("Desk", permanent_ids=True)
+        hit = next(h for h in hits if h["memory_id"] == mid)
+        self.assertEqual((hit["version"], hit["versions"]), (4, 4))
+
     def test_history_keeps_each_title_and_body_even_before_first_effective_date(self):
         mid = self.write("Desk", "Elm")["memory_id"]
         self.write("Office", "Oak", edit_id=mid)
@@ -62,7 +82,9 @@ class VersionTests(unittest.TestCase):
     def test_history_of_unversioned_note(self):
         with closing(self.store.connect()) as db, db:
             mid = db.execute("INSERT INTO memories(title,body) VALUES ('Desk','Elm')").lastrowid
-        entry, = self.read(mid, history=True)["history"]
+        state = self.read(mid, history=True)
+        self.assertEqual((state["version"], state["versions"]), (1, 1))
+        entry, = state["history"]
         self.assertEqual((entry["revision_id"], entry["title"], entry["body"]), (mid, "Desk", "Elm"))
 
     def test_ordinary_note_scheduling_and_search(self):
@@ -86,6 +108,9 @@ class VersionTests(unittest.TestCase):
         mid = self.write("Current", "Here")["memory_id"]
         self.write("Scheduled", "There", edit_id=mid, valid_from="2099-01-01")
         self.assertEqual(self.read(mid)["title"], "Current")
+        hit = self.store.recall("Where?", permanent_ids=True)[0]
+        self.assertEqual((hit["version"], hit["versions"]), (1, 2))
+        self.assertNotIn("versions", self.store.recall("Where?")[0])
         self.assertEqual(self.store.recall("Where?", permanent_ids=True)[0]["title"], "Current")
         self.assertEqual(read_database(self.path)["nodes"][0]["label"], "Current")
         self.assertEqual(self.write("Current", "Here")["memory_id"], mid)
@@ -188,12 +213,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(two["memory_id"], mid)
             self.assertNotEqual(one["revision_id"], two["revision_id"])
             query = await memory_call(client,"recall",dict(query="Interview"))
-            self.assertEqual(query["matches"], [dict(memory_id=mid,title="Interview")])
+            self.assertEqual(query["matches"], [dict(memory_id=mid, title="Interview", version=2, versions=2)])
             now = await memory_call(client,"read",dict(memory_id=mid))
+            self.assertEqual((now["version"], now["versions"]), (2, 2))
             self.assertNotIn("history", now)
             both = await memory_call(client, "read", dict(memory_id=mid, history=True))
             self.assertEqual([e["body"] for e in both.pop("history")], ["Elm", "Ash"])
             self.assertEqual(both, now)
             past = await memory_call(client,"read",dict(memory_id=mid,revision_id=now["previous_revision_id"]))
             self.assertEqual(past["body"],"Elm")
+            self.assertEqual((past["version"], past["versions"]), (1, 2))
             self.assertEqual(past["next_revision_id"],two["revision_id"])
