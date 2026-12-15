@@ -1,5 +1,7 @@
 # Does “latest” help Luna find earlier values?
 
+The [revision search trial](evidence-results.md) tests automatic previews and indexing the text of dated revisions.
+
 Keep the numeric fields for now. The compact label cost about 2% less on identical calls, but it did not improve answer quality. One reader accounted for the entire accuracy difference.
 
 | Measure | Numeric fields | Compact label |
