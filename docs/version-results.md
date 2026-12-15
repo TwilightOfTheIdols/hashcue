@@ -1,5 +1,7 @@
 # Do version numbers help Luna find earlier values?
 
+The [follow-up trial](version-labels.md) compares numeric fields with a compact label such as `2 of 2 (latest)`.
+
 Readers with the counters answered two more historical questions correctly in total. Overall accuracy was unchanged. I would treat the counters as a display aid. This trial gives little evidence that they reliably improve agent behavior.
 
 | Measure | Without counts | With counts |
