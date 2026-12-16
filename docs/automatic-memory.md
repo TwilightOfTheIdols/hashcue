@@ -24,6 +24,8 @@ For a possible duplicate or change, the normal review guard can block the save. 
 
 ## Local experiment
 
+The follow-up [year-long simulation](passive-year.md) covers corrections, repeated events and unrelated people sharing names. The six-fact result below did not hold up as the database grew.
+
 Run `python automatic_trial.py manual`, `python automatic_trial.py auto` and `python automatic_trial.py holdout` separately. Each command uses a new temporary SQLite database. The [trial](../automatic_trial.py) prints synthetic traces and stored rows. The paired runs use fresh conversation histories for every message, a shared database per run, and local Qwen3.5 4B. No request asks the model to save the six target facts.
 
 | Measure | Manual universal MCP | Automatic harness |
