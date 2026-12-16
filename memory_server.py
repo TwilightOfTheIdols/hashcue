@@ -124,23 +124,27 @@ def build_server(store, http_port=8769, read_only=False, *, advanced_recall=Fals
     return server
 
 
+def universal_hits(store, query):
+    """Shared ranking and exact identifier checks, before formatting the MCP response."""
+    from memory_safety import single_query_identifier
+    identifier = single_query_identifier(query, query)
+    anchors = validate_anchors([identifier] if identifier else [])
+    # A date is a ranking hint. A timeline may answer it without the
+    # literal date appearing anywhere in the text of its primary cue.
+    dates = set(re.findall(r"(?<!\w)\d{4}-\d{2}-\d{2}(?!\w)", query))
+    hints = list(dates) if len(dates) == 1 and not anchors else anchors
+    hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=hints, permanent_ids=True)
+    return screen_candidates(store, hits, anchors)["matches"]
+
+
 def register_universal(server, store, read_only):
     @server.tool(structured_output=True)
     def recall(query: str, pending: bool = False, after_id: int = 0) -> dict[str, Any]:
         """Find memory IDs by meaning or exact code. pending=true lists unconfirmed items in ID order, ignoring query. Page with after_id."""
         if pending:
             return store.pending_entries(after_id=after_id)
-        from memory_safety import single_query_identifier
-        identifier = single_query_identifier(query, query)
-        anchors = validate_anchors([identifier] if identifier else [])
-        # A date is a ranking hint. A timeline may answer it without the
-        # literal date appearing anywhere in the text of its primary cue.
-        dates = set(re.findall(r"(?<!\w)\d{4}-\d{2}-\d{2}(?!\w)", query))
-        hints = list(dates) if len(dates) == 1 and not anchors else anchors
-        hits = store.recall(query, limit=10 if anchors else 5, primary_only=True, anchors=hints, permanent_ids=True)
-        result = screen_candidates(store, hits, anchors)
         return {"matches": [{k: r[k] for k in ("memory_id", "title", "version", "versions", "section", "exact_nickname") if k in r}
-                            for r in result["matches"]]}
+                            for r in universal_hits(store, query)]}
 
     @server.tool(structured_output=True)
     def read(memory_id: int, historical: bool = False, valid_at: str | None = None,

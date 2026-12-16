@@ -16,6 +16,21 @@ ollama pull qwen3.5:4b
 
 Say “Remember that my Eiffel Tower tickets are at 4 p.m.” Type `/new`, then ask “When are my tickets?”
 
+### Try automatic memory
+
+The [optional chat harness](docs/automatic-memory.md) can recall context and save
+user statements without a tool call from the answering model. Use a separate
+trial database while evaluating what gets saved.
+
+    ./.venv/Scripts/python.exe memory_chat.py --auto-memory --db auto-trial.sqlite3
+
+Try “My sailboat is called Hazel. Suggest a one-word description.” Then enter
+`/new` and ask “What is my sailboat called?” Use `/private TEXT` for an isolated
+turn or `/memory TEXT` to use the universal MCP tools explicitly. Other MCP
+clients continue to control their own memory calls.
+
+### Try the manual tools
+
 To try [universal memory](docs/universal-memory.md) with a separate database, run
 
     ./.venv/Scripts/python.exe memory_chat.py --universal --db trial.sqlite3
