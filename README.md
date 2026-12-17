@@ -18,6 +18,9 @@ Say “Remember that my Eiffel Tower tickets are at 4 p.m.” Type `/new`, then 
 
 ### Try automatic memory
 
+The [experimental local memory flag](docs/memory-gate.md) can prompt the answering
+model to consider a save. Only the model can call the MCP tools. The flag is off by default.
+
 The [optional chat harness](docs/automatic-memory.md) can recall context and save
 user statements without a tool call from the answering model. Use a separate
 trial database while evaluating what gets saved.

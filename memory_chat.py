@@ -1,6 +1,6 @@
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, ExitStack
 import json
 from pathlib import Path
 import re
@@ -161,7 +161,8 @@ def entry_receipt(calls, requested, answer):
     return "No save was confirmed." if requested else answer
 
 
-async def chat_turn(session, tools, history, user_text, model, timeout=120):
+async def chat_turn(session, tools, history, user_text, model, timeout=120, *,
+                    memory_hint="", keep_answer=False):
     history.append({"role": "user", "content": user_text})
     allowed = {tool["function"]["name"] for tool in tools}
     universal = "read" in allowed
@@ -180,6 +181,8 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
     elif universal and create and "remember" in allowed:
         hint = ("Use remember with the user's facts. On needs_review read the suggested memories before "
                 "deciding whether to reuse, edit or save separately.")
+    if memory_hint and universal and "remember" in allowed:
+        hint = (hint + "\n" + memory_hint).strip()
     dates = fact_query_dates(user_text)
     calls = []
     if "valid_at" in dates and any(tool["function"]["name"] == "query_facts" for tool in tools):
@@ -223,7 +226,12 @@ async def chat_turn(session, tools, history, user_text, model, timeout=120):
         history.append(message)
         if not message.get("tool_calls"):
             if universal and "remember" in allowed:
-                message["content"] = entry_receipt(calls, requested, message.get("content", ""))
+                answer = message.get("content", "")
+                if keep_answer and not (create or hold):
+                    receipt = entry_receipt(calls, False, "")
+                    message["content"] = "\n".join(filter(None, (answer, receipt)))
+                else:
+                    message["content"] = entry_receipt(calls, requested, answer)
             return message.get("content", ""), calls
         for call in message["tool_calls"]:
             function = call["function"]
@@ -346,8 +354,35 @@ async def finish_capture(harness):
         print(f"Automatic memory {result['status']} (ID {result['memory_id']})")
 
 
-async def run_chat(db, model, *, people=False, people_only=False, universal=False, auto_memory=False):
+async def gated_turn(flag, session, tools, history, text, model):
+    """Only the chat model can issue calls. The flag is ephemeral and advisory."""
+    from memory_auto import NO_SAVE
+    from memory_gate import HINT
+
+    if text.split(maxsplit=1)[:1] == ["/private"] or NO_SAVE.search(text):
+        text = text.removeprefix("/private").strip()
+        if not text:
+            return "Use /private followed by your message.", []
+        return await chat_turn(session, [], [{"role": "system", "content": AUTO_SYSTEM}], text, model)
+    if text.startswith("/memory "):
+        return await chat_turn(session, tools, history, text.removeprefix("/memory ").strip(), model)
+    previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
+    try:
+        flagged = await asyncio.to_thread(flag, text, previous)
+    except (RuntimeError, ValueError, OSError, KeyError, TypeError) as error:
+        print(f"Memory flag unavailable ({type(error).__name__}). Using manual tools.", file=sys.stderr)
+        flagged = False
+    return await chat_turn(session, tools, history, text, model,
+                           memory_hint=HINT if flagged else "", keep_answer=True)
+
+
+async def run_chat(db, model, *, people=False, people_only=False, universal=False, auto_memory=False,
+                   memory_flag=None):
     harness = None
+    if memory_flag is not None:
+        universal = True
+        print("Memory hints on. The chat model can save on any ordinary turn. "
+              "Use /private TEXT for an isolated turn or /memory TEXT for manual tools.")
     if auto_memory:
         from memory_auto import MemoryHarness
         universal = True
@@ -374,6 +409,8 @@ async def run_chat(db, model, *, people=False, people_only=False, universal=Fals
                 try:
                     if harness:
                         answer, calls = await auto_turn(harness, session, tools, history, text, model)
+                    elif memory_flag is not None:
+                        answer, calls = await gated_turn(memory_flag, session, tools, history, text, model)
                     else:
                         answer, calls = await chat_turn(session, tools, history, text, model)
                     if people_only:
@@ -387,16 +424,34 @@ async def run_chat(db, model, *, people=False, people_only=False, universal=Fals
 
 
 if __name__ == "__main__":
+    from memory_gate import DEFAULT_PROMPT, DEFAULT_THRESHOLD, PROMPTS, open_engine, score
+
     parser = argparse.ArgumentParser(description="Chat with local Ollama and use persistent memory through MCP.")
     parser.add_argument("--model", default=CHAT_MODEL)
     parser.add_argument("--people", action="store_true", help="Enable experimental person observations.")
     parser.add_argument("--people-only", action="store_true", help="Use just the person tools.")
     parser.add_argument("--universal", action="store_true", help="Use remember, recall and read for all subjects.")
-    parser.add_argument("--auto-memory", action="store_true",
-                        help="Opt in to automatic local recall and capture. Implies --universal.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--auto-memory", action="store_true",
+                       help="Opt in to automatic local recall and capture. Implies --universal.")
+    modes.add_argument("--memory-gate", type=Path, metavar="DIR",
+                       help="Trusted local Jev-Style build for advisory memory hints. Implies --universal.")
+    parser.add_argument("--gate-prompt", choices=PROMPTS, default=DEFAULT_PROMPT)
+    parser.add_argument("--gate-threshold", type=float, default=DEFAULT_THRESHOLD)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     args = parser.parse_args()
-    if (args.universal or args.auto_memory) and (args.people or args.people_only):
+    if (args.universal or args.auto_memory or args.memory_gate) and (args.people or args.people_only):
         parser.error("Choose one tool menu.")
-    asyncio.run(run_chat(args.db, args.model, people=args.people, people_only=args.people_only,
-                         universal=args.universal, auto_memory=args.auto_memory))
+    if not 0 <= args.gate_threshold <= 1:
+        parser.error("Threshold must be between 0 and 1.")
+    with ExitStack() as stack:
+        flag = None
+        if args.memory_gate:
+            engine = open_engine(args.memory_gate)
+            stack.callback(engine.close)
+
+            def flag(text, previous):
+                return score(engine, text, previous, args.gate_prompt)[0] >= args.gate_threshold
+
+        asyncio.run(run_chat(args.db, args.model, people=args.people, people_only=args.people_only,
+                             universal=args.universal, auto_memory=args.auto_memory, memory_flag=flag))
