@@ -424,7 +424,7 @@ async def run_chat(db, model, *, people=False, people_only=False, universal=Fals
 
 
 if __name__ == "__main__":
-    from memory_gate import DEFAULT_PROMPT, DEFAULT_THRESHOLD, PROMPTS, open_engine, score
+    from memory_gate import DEFAULT_PROMPT, DEFAULT_THRESHOLD, LocalGate, PROMPTS, open_engine, score
 
     parser = argparse.ArgumentParser(description="Chat with local Ollama and use persistent memory through MCP.")
     parser.add_argument("--model", default=CHAT_MODEL)
@@ -436,22 +436,32 @@ if __name__ == "__main__":
                        help="Opt in to automatic local recall and capture. Implies --universal.")
     modes.add_argument("--memory-gate", type=Path, metavar="DIR",
                        help="Trusted local Jev-Style build for advisory memory hints. Implies --universal.")
-    parser.add_argument("--gate-prompt", choices=PROMPTS, default=DEFAULT_PROMPT)
-    parser.add_argument("--gate-threshold", type=float, default=DEFAULT_THRESHOLD)
+    modes.add_argument("--local-gate", type=Path, metavar="DIR",
+                       help="Opt into the experimental CPU MiniLM memory hints. Implies --universal.")
+    parser.add_argument("--gate-prompt", choices=PROMPTS)
+    parser.add_argument("--gate-threshold", type=float)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     args = parser.parse_args()
-    if (args.universal or args.auto_memory or args.memory_gate) and (args.people or args.people_only):
+    if (args.universal or args.auto_memory or args.memory_gate or args.local_gate) and (args.people or args.people_only):
         parser.error("Choose one tool menu.")
-    if not 0 <= args.gate_threshold <= 1:
+    if args.gate_prompt and not args.memory_gate:
+        parser.error("--gate-prompt requires --memory-gate.")
+    if args.gate_threshold is not None and not (args.memory_gate or args.local_gate):
+        parser.error("--gate-threshold requires a gate.")
+    if args.gate_threshold is not None and not 0 <= args.gate_threshold <= 1:
         parser.error("Threshold must be between 0 and 1.")
     with ExitStack() as stack:
         flag = None
-        if args.memory_gate:
+        if args.local_gate:
+            flag = LocalGate(args.local_gate, args.gate_threshold)
+        elif args.memory_gate:
+            prompt = args.gate_prompt or DEFAULT_PROMPT
+            threshold = DEFAULT_THRESHOLD if args.gate_threshold is None else args.gate_threshold
             engine = open_engine(args.memory_gate)
             stack.callback(engine.close)
 
             def flag(text, previous):
-                return score(engine, text, previous, args.gate_prompt)[0] >= args.gate_threshold
+                return score(engine, text, previous, prompt)[0] >= threshold
 
         asyncio.run(run_chat(args.db, args.model, people=args.people, people_only=args.people_only,
                              universal=args.universal, auto_memory=args.auto_memory, memory_flag=flag))

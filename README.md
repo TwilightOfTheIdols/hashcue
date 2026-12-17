@@ -18,7 +18,10 @@ Say “Remember that my Eiffel Tower tickets are at 4 p.m.” Type `/new`, then 
 
 ### Try automatic memory
 
-The [experimental local memory flag](docs/memory-gate.md) can prompt the answering
+Try the [fine-tuned MiniLM flag](docs/local-gate.md) with `--local-gate DIR`.
+It runs on CPU and lets the chat model decide which facts to save.
+
+The [experimental Jev-Style flag](docs/memory-gate.md) can prompt the answering
 model to consider a save. Only the model can call the MCP tools. The flag is off by default.
 
 The [optional chat harness](docs/automatic-memory.md) can recall context and save

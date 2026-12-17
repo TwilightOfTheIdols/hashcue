@@ -1,0 +1,146 @@
+1	it's marta with a t
+0	Install went fine, thanks
+1	i sold the van
+0	who has the van?
+1	we're on zig now
+0	what is zig?
+1	she got the job!
+0	is that job still open
+1	my wife goes by Nat
+0	Should we call her Nat?
+1	I'd rather you used metric everywhere
+0	just this once give it to me in miles
+1	There's no gas line in my house
+0	I'm waiting for the gas man right now
+1	they named the farm Greenacre
+0	could we call the fictional farm Greenacre
+1	rent's due every second Friday
+0	how many Fridays this month?
+1	there's a new puppy in the family
+0	write a poem about a puppy
+1	My default shell is fish
+0	fish or zsh, how do I decide?
+1	all my code needs to run offline
+0	disable network for this test
+0	do you remember my kid's school?
+1	my kid got into hillside
+1	we homeschool the twins now
+0	summarize the case for homeschooling
+1	got my permanent license yesterday
+0	if I pass will they print a license there?
+1	i only speak Spanish with grandma
+0	tell me how to say Grandma in Cantonese
+1	we're back together, me and Lin
+0	who's Lin again?
+1	I joined the volunteer fire service
+0	If I joined the fire service would I need a truck?
+1	Company policy here is no client docs by email
+0	draft a possible policy about sending sensitive documents
+1	I always travel with hand luggage only
+0	today i've got nothing but a backpack
+1	My rig won't fit a three slot card
+0	what can fit a three slot card?
+1	No nuts for me, I'm allergic
+0	skip the nuts tonight, the shops are shut
+1	I've been sober three years today
+0	write a toast that doesn't mention drinking
+1	I buy my yarn in cones
+0	cheapest yarn per ounce?
+1	we had our first paying customer!
+0	how do I find a paying customer?
+1	My first customer was a theatre called Reel
+0	you picked a theatre in the example and I wanted a school
+0	could you repeat that?
+1	Don't give me spoilers for any show unless I explicitly ask
+0	spoilers ok for this one
+1	Dinner is always at seven in our house
+0	I'm having dinner in a minute
+0	that second heading is good
+1	my other job is a weekend courier route
+0	take the phrase 'my other job' out
+1	we split the deposit in the middle
+1	for future trips we split everything fifty fifty
+0	i think this is good for now
+1	I can't do afternoon meetings on Thursdays anymore, I'm on childcare
+0	just for tomorrow push it back to four
+1	I get paid on the 28th
+0	how much would I pay monthly if the laptop was 2200?
+0	could you make something that looks like a spreadsheet?
+1	I don't read sheet music
+0	I don't have the sheet in front of me right now
+1	everything i publish goes under a CC license
+0	Could I publish the slides under a CC license?
+1	Made the final payment. The shop is ours now
+0	Make this sound like I own a shop
+1	I'm the first person in my family to graduate
+0	how do I decline an invite to a graduation?
+1	I did my degree in materials science
+0	what if i went back to school?
+0	No I wasn't at that meeting
+1	I've transferred out of marketing into the product team
+0	What do I need to transfer between teams?
+1	Our support inbox is now run by a contractor called Moss
+0	The article says their support was outsourced to Moss, can you check the spelling?
+1	Please avoid exclamation marks in everything you write for me
+0	Remove the exclamation mark from that sentence
+1	I only get around by bus or walking
+0	the car's in the garage today so maybe let's walk
+1	I signed up for the June exam at the north campus
+0	assuming a June exam how many weeks would i have left?
+1	When I say the little guy I mean my nephew Sid
+0	Could you give me ten nicknames for a young nephew?
+1	The family group chat is called lost and found
+0	How do I leave this group chat quietly
+0	for this call mute my notifications
+1	All the team's laptops use full disk encryption
+0	how do i check if the disk is encrypted
+1	we finally decided, no crowdfunding for the record
+0	I'm on the fence about crowdfunding, do artists like it?
+0	I lost the thread, start over
+1	My master's is on pollinating insects in urban gardens
+0	Can you find a picture of a bee in a city?
+1	I avoid polyester if I can
+0	I put the blue jumper on today
+1	The buyer walked away from our house sale this morning
+0	In this story I want the buyer to walk away at the end
+1	I only drink tea with a splash of milk
+0	If I added milk would that stop the bitterness?
+1	The neighbours and I share a pressure washer
+0	Can I borrow one from somewhere for the weekend?
+1	My research group goes by Alkali Lab
+0	take out the lab reference
+1	i switched from notion to pen and paper
+0	Is pen and paper better than Notion?
+1	my old company went into administration
+0	What happens if a company can't pay wages?
+0	I'm using a borrowed keyboard, sorry about the typos
+1	I use a split keyboard because of my wrists
+0	i’m really enjoying this chat
+1	I never take bookings without a deposit
+0	Do I owe a deposit on this booking?
+1	My standard rate is 90 per session
+0	if it were ninety per session what would six cost
+1	My lease rules out pets
+0	which small animals can you keep in a flat?
+1	finished my first paid mural, so happy
+0	If I painted a mural could we deduct the paint?
+0	that's all i needed
+1	I prefer headings in sentence case even for slides
+1	we lost the contract with Bertram
+0	How do I politely end a contract?
+1	For documents I go by AJ, everyone else calls me June
+0	How do I get a nickname to stick?
+1	I no longer own that domain
+0	Please explain what a domain does
+1	Our core hours are ten to three
+0	what hours do museums typically open?
+1	None of our customers can install apps, everything has to run in a browser
+0	could you mock this up so i can view it in a browser
+1	Bea agreed to be my maid of honor
+0	draft a question asking someone to be maid of honour
+1	i have a tiny freezer, only a single shelf
+0	no freezer stuff this week
+1	my code reviews should always start with risks
+0	review this patch in two sentences
+1	I was the drummer in a band called Ghost Door
+0	are there any songs about doors?

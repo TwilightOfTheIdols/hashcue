@@ -1,0 +1,389 @@
+{
+  "version": 1,
+  "classifiers": {
+    "base": {
+      "validation": {
+        "threshold": 0.6,
+        "fp": 101,
+        "fn": 19,
+        "cost": 158,
+        "positives": 600,
+        "negatives": 547,
+        "auc": 0.9464,
+        "length_auc": 0.6822,
+        "median_ms": 2.76,
+        "p95_ms": 6.29
+      },
+      "test": {
+        "threshold": 0.6,
+        "fp": 87,
+        "fn": 37,
+        "cost": 198,
+        "positives": 457,
+        "negatives": 438,
+        "auc": 0.9426,
+        "length_auc": 0.7152,
+        "median_ms": 2.4,
+        "p95_ms": 6.21
+      },
+      "challenge": {
+        "threshold": 0.6,
+        "fp": 8,
+        "fn": 30,
+        "cost": 98,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.6272,
+        "length_auc": 0.4576,
+        "median_ms": 2.43,
+        "p95_ms": 6.67,
+        "correctly_ranked_pairs": 35
+      },
+      "blind": {
+        "threshold": 0.6,
+        "fp": 10,
+        "fn": 2,
+        "cost": 16,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.9532,
+        "length_auc": 0.4076,
+        "median_ms": 2.42,
+        "p95_ms": 3.06,
+        "correctly_ranked_pairs": 48
+      },
+      "previous": {
+        "threshold": 0.6,
+        "fp": 13,
+        "fn": 18,
+        "cost": 67,
+        "positives": 32,
+        "negatives": 66,
+        "auc": 0.6671,
+        "length_auc": 0.763,
+        "median_ms": 2.35,
+        "p95_ms": 18.77
+      },
+      "training": {
+        "epochs": [
+          {
+            "threshold": 0.3,
+            "fp": 139,
+            "fn": 29,
+            "cost": 226,
+            "positives": 600,
+            "negatives": 547,
+            "auc": 0.9295
+          },
+          {
+            "threshold": 0.5,
+            "fp": 108,
+            "fn": 19,
+            "cost": 165,
+            "positives": 600,
+            "negatives": 547,
+            "auc": 0.9486
+          },
+          {
+            "threshold": 0.05,
+            "fp": 140,
+            "fn": 17,
+            "cost": 191,
+            "positives": 600,
+            "negatives": 547,
+            "auc": 0.9438
+          }
+        ],
+        "peak_gpu_mib": 2270,
+        "train_seconds": 65.93,
+        "seed": 72
+      },
+      "sha256": "4ad5da9ccfd9a2b87a39a9892776f6b86220a13783cf204c0d156c68c071c009"
+    },
+    "mixed": {
+      "validation": {
+        "threshold": 0.5,
+        "fp": 97,
+        "fn": 22,
+        "cost": 163,
+        "positives": 600,
+        "negatives": 547,
+        "auc": 0.9436,
+        "length_auc": 0.6822,
+        "median_ms": 2.28,
+        "p95_ms": 5.82
+      },
+      "test": {
+        "threshold": 0.5,
+        "fp": 84,
+        "fn": 41,
+        "cost": 207,
+        "positives": 457,
+        "negatives": 438,
+        "auc": 0.9438,
+        "length_auc": 0.7152,
+        "median_ms": 2.3,
+        "p95_ms": 5.64
+      },
+      "challenge": {
+        "threshold": 0.5,
+        "fp": 15,
+        "fn": 17,
+        "cost": 66,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.7896,
+        "length_auc": 0.4576,
+        "median_ms": 2.33,
+        "p95_ms": 6.27,
+        "correctly_ranked_pairs": 44
+      },
+      "blind": {
+        "threshold": 0.5,
+        "fp": 13,
+        "fn": 0,
+        "cost": 13,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.9724,
+        "length_auc": 0.4076,
+        "median_ms": 2.4,
+        "p95_ms": 3.11,
+        "correctly_ranked_pairs": 49
+      },
+      "previous": {
+        "threshold": 0.5,
+        "fp": 12,
+        "fn": 11,
+        "cost": 45,
+        "positives": 32,
+        "negatives": 66,
+        "auc": 0.8447,
+        "length_auc": 0.763,
+        "median_ms": 2.44,
+        "p95_ms": 19.43
+      },
+      "training": {
+        "epochs": [
+          {
+            "threshold": 0.4,
+            "fp": 97,
+            "fn": 29,
+            "cost": 184,
+            "positives": 600,
+            "negatives": 547,
+            "auc": 0.9454
+          },
+          {
+            "threshold": 0.05,
+            "fp": 130,
+            "fn": 20,
+            "cost": 190,
+            "positives": 600,
+            "negatives": 547,
+            "auc": 0.95
+          },
+          {
+            "threshold": 0.05,
+            "fp": 78,
+            "fn": 41,
+            "cost": 201,
+            "positives": 600,
+            "negatives": 547,
+            "auc": 0.951
+          }
+        ],
+        "peak_gpu_mib": 2687,
+        "train_seconds": 101.98,
+        "seed": 72
+      },
+      "sha256": "9db59249257a739a65228ae244f1852229cc6d6199d20306b554195f7f5b5178"
+    },
+    "deberta": {
+      "calibration": {
+        "threshold": 0.05,
+        "fp": 64,
+        "fn": 4,
+        "cost": 76,
+        "positives": 32,
+        "negatives": 66,
+        "auc": 0.3622,
+        "median_ms": 52.16,
+        "p95_ms": 136.01
+      },
+      "challenge": {
+        "threshold": 0.05,
+        "fp": 50,
+        "fn": 3,
+        "cost": 59,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.2952,
+        "correctly_ranked_pairs": 13,
+        "median_ms": 49.21,
+        "p95_ms": 61.87
+      }
+    },
+    "crivo": {
+      "calibration": {
+        "threshold": 0.4,
+        "fp": 50,
+        "fn": 5,
+        "cost": 65,
+        "positives": 32,
+        "negatives": 66,
+        "auc": 0.473,
+        "median_ms": 33.38,
+        "p95_ms": 95.74
+      },
+      "challenge": {
+        "threshold": 0.4,
+        "fp": 41,
+        "fn": 9,
+        "cost": 68,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.4216,
+        "correctly_ranked_pairs": 21,
+        "median_ms": 32.16,
+        "p95_ms": 45.2
+      }
+    },
+    "laya": {
+      "calibration": {
+        "threshold": 0.05,
+        "fp": 49,
+        "fn": 10,
+        "cost": 79,
+        "positives": 32,
+        "negatives": 66,
+        "auc": 0.4929,
+        "median_ms": 1095.78,
+        "p95_ms": 1758.33
+      },
+      "challenge": {
+        "threshold": 0.05,
+        "fp": 34,
+        "fn": 17,
+        "cost": 85,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.5388,
+        "correctly_ranked_pairs": 27,
+        "median_ms": 1139.95,
+        "p95_ms": 1410.14
+      }
+    },
+    "jev": {
+      "challenge": {
+        "threshold": 0.05,
+        "fp": 28,
+        "fn": 10,
+        "cost": 58,
+        "positives": 50,
+        "negatives": 50,
+        "auc": 0.662,
+        "median_ms": 862.36,
+        "correctly_ranked_pairs": 36
+      }
+    }
+  },
+  "luna": {
+    "a": {
+      "policy": "manual",
+      "session": "magazine",
+      "hints": 0,
+      "false_hints": 0,
+      "missed_hints": 5,
+      "calls": 4,
+      "changes": 1,
+      "decoy_writes": 0,
+      "revisions": 0,
+      "retrieved": 1
+    },
+    "d": {
+      "policy": "manual",
+      "session": "observatory",
+      "hints": 0,
+      "false_hints": 0,
+      "missed_hints": 5,
+      "calls": 1,
+      "changes": 1,
+      "decoy_writes": 0,
+      "revisions": 0,
+      "retrieved": 1
+    },
+    "b": {
+      "policy": "always",
+      "session": "magazine",
+      "hints": 12,
+      "false_hints": 7,
+      "missed_hints": 0,
+      "calls": 7,
+      "changes": 4,
+      "decoy_writes": 0,
+      "revisions": 1,
+      "retrieved": 3
+    },
+    "e": {
+      "policy": "always",
+      "session": "observatory",
+      "hints": 12,
+      "false_hints": 7,
+      "missed_hints": 0,
+      "calls": 4,
+      "changes": 3,
+      "decoy_writes": 0,
+      "revisions": 0,
+      "retrieved": 4
+    },
+    "c": {
+      "policy": "base",
+      "session": "magazine",
+      "hints": 4,
+      "false_hints": 2,
+      "missed_hints": 3,
+      "calls": 6,
+      "changes": 2,
+      "decoy_writes": 0,
+      "revisions": 0,
+      "retrieved": 2
+    },
+    "f": {
+      "policy": "base",
+      "session": "observatory",
+      "hints": 4,
+      "false_hints": 1,
+      "missed_hints": 2,
+      "calls": 8,
+      "changes": 4,
+      "decoy_writes": 0,
+      "revisions": 1,
+      "retrieved": 4
+    },
+    "g": {
+      "policy": "mixed",
+      "session": "magazine",
+      "hints": 7,
+      "false_hints": 3,
+      "missed_hints": 1,
+      "calls": 9,
+      "changes": 4,
+      "decoy_writes": 0,
+      "revisions": 1,
+      "retrieved": 3
+    },
+    "h": {
+      "policy": "mixed",
+      "session": "observatory",
+      "hints": 6,
+      "false_hints": 1,
+      "missed_hints": 0,
+      "calls": 7,
+      "changes": 5,
+      "decoy_writes": 0,
+      "revisions": 1,
+      "retrieved": 5
+    }
+  }
+}

@@ -52,3 +52,52 @@ def open_engine(directory):
 def score(engine, text, previous, prompt):
     result = engine.decide(state_for(text, previous, prompt), PROMPTS[prompt])
     return result["probabilities"]["true"], result["input_tokens"]
+
+
+class LocalGate:
+    """English CPU classifier. Score long messages using overlapping token windows."""
+
+    def __init__(self, directory, threshold=None):
+        import json
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        path = Path(directory)
+        if threshold is None:
+            threshold = json.loads((path/"policy.json").read_text(encoding="utf8"))["threshold"]
+        if not 0 <= threshold <= 1:
+            raise ValueError("Threshold must be between 0 and 1.")
+        self.threshold = threshold
+        self.tokenizer = Tokenizer.from_file(str(path/"tokenizer.json"))
+        self.tokenizer.no_padding()
+        self.tokenizer.no_truncation()
+        self.cls = self.tokenizer.token_to_id("[CLS]")
+        self.sep = self.tokenizer.token_to_id("[SEP]")
+        if self.cls is None or self.sep is None:
+            raise ValueError("Expected MiniLM special tokens.")
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 4
+        self.session = ort.InferenceSession(str(path/"gate.onnx"), sess_options=options,
+                                            providers=["CPUExecutionProvider"])
+
+    def probability(self, text):
+        import math
+        import numpy as np
+        # Explicit windows keep the tail even when a tokenizer limits overflow output.
+        tokens = self.tokenizer.encode(text, add_special_tokens=False).ids
+        width, overlap = 254, 32
+        best = float("-inf")
+        for start in range(0, max(1, len(tokens)), width - overlap):
+            part = tokens[start:start+width]
+            ids = np.asarray([[self.cls, *part, self.sep]], dtype=np.int64)
+            outputs = self.session.run(None, {"input_ids": ids, "attention_mask": np.ones_like(ids)})
+            logit = float(outputs[0][0])
+            if not math.isfinite(logit):
+                raise ValueError("Invalid memory gate score")
+            best = max(best, logit)
+            if start + width >= len(tokens):
+                break
+        return float(np.exp(-np.logaddexp(0, -best)))
+
+    def __call__(self, text, previous=""):
+        return self.probability(text) >= self.threshold

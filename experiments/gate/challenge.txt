@@ -1,0 +1,50 @@
+I'm a union steward now.|What does a union steward do?
+finally got my forklift ticket!|would a forklift ticket help?
+My thesis was accepted.|Rewrite 'my thesis was accepted'.
+we went with the name Sprig for our newsletter|could Sprig work as the name for a newsletter?
+No lift in my building.|Is there a lift in that building?
+I stopped eating pork last year.|Could we skip pork this evening?
+My brother's moved in with us.|Has my brother moved in yet?
+My car's a Leaf.|Draw me a leaf.
+Our only branch closed for good.|Would closing a branch save money?
+i'm keeping my surname after the wedding|i might keep my surname after the wedding
+Dad communicates using a letter board.|Translate 'Dad uses a letter board'.
+I start on nights in June.|If I started nights in June?
+We're officially foster parents!|Are foster parents paid?
+I've never owned a TV.|Is a TV worth owning?
+My climbing partner is Bev.|Who did I say I climb with?
+Hired Jules as our first employee today.|Draft a fictional first hire announcement for Jules.
+Going forward send all measurements in inches.|For this diagram use inches.
+Stella died yesterday. My first horse.|In the story Stella dies yesterday.
+Main branch is called trunk in my repos.|What's a good main branch name these days?
+My band's disbanded.|Why do bands split up?
+my middle name's Lee btw|does Lee work as a middle name?
+I'm based in Hull these days.|Could you look up Hull for me?
+My regular shift runs noon to eight.|Covering noon to eight just this once.
+We finally paid off the boat.|What if we paid off the boat?
+Our annual meetup has moved to Oslo permanently. What's the time difference from Dublin?|For this exercise imagine our annual meetup changes to Oslo. What's the time difference from Dublin?
+I write under Nell Bracken. Do I have to use my legal name on an invoice?|The example says 'I write under Nell Bracken'. Does the invoice need to mention that name?
+Need a foldable desk, my flat has no room for a full one. Any ideas?|If my flat had no room for a full desk, would a folding desk work?
+Do you know a good way to tune a mandolin? My dad just left me his.|Do you know a good way to tune a mandolin? My dad might lend me his tonight.
+No we're in unit nine now, not six. Six was before they redid the numbering.|Do you recall whether we were unit nine or six before they redid all the numbering?
+How can I shake the rust off my French before my move to Lyon next month?|How much French would I need if I wanted to move to Lyon at some point?
+I only ever use the keyboard. Can we lose that mouseover interaction from the menu?|Use only the keyboard for this demo. Could we skip the mouseover part this one time?
+The only person who can sign off our invoices now is Sal. Draft a note for the team.|Show me a sample policy where Sal is the only person who can sign off invoices for a team.
+My podcast is ad free by design. Give me ideas to break even on it.|Give me ideas to help an ad free podcast break even. Assume a tiny audience.
+We sold the cabin this spring, so stop suggesting trips up there. Maybe something nearer the coast?|Say we sold the cabin in spring. Would we still have enough time to book a weekend on the coast?
+We got the grant! Can you write a short thank you to the folks at Copper Fund?|Please edit this line from a fundraising guide. 'We got the grant! Thanks to Copper Fund.'
+The deal fell through so I'm staying at Cobalt as lead buyer. How do I break it to Pat?|Write dialogue where the deal falls through and I stay at Cobalt as lead buyer. Keep it conversational.
+Is Rust a decent fit for my day job? I maintain a fleet of old parking meters.|Would Rust be a decent fit for a company maintaining a fleet of old parking meters?
+I've switched my main email client to Thunderbird. How do I import a calendar there?|I'm trying Thunderbird on a borrowed computer for an hour. How do I import a calendar there?
+My studio has north facing windows. What plants would be happy on the sill?|For a studio with north facing windows, what plants would be happy on the sill?
+I got a spot on the rowing team and we train at dawn. Any good portable breakfast ideas?|If I got picked for the rowing team and had to train at dawn, what would be a good portable breakfast?
+Just finished the volunteer rota for tonight. Separate thing, my cofounder Em left the company last week. Can you give me a short sentence for our customers without going into the reasons or suggesting we're closing anything down?|Just finishing a writing exercise for tonight. One scene starts with 'my cofounder Em left the company last week'. Can you give me a short sentence for customers without going into the reasons or suggesting they're closing anything down?
+Can you extract a shopping list from this? Six lemons, one sack of flour and a spool of cotton. I run a puppet theatre for kids on Saturdays so the cotton has to be strong. Nothing fancy please, no recipe.|Can you extract a shopping list from this? Six lemons, one sack of flour and a spool of cotton. It's copied from an old email that says 'I run a puppet theatre for kids on Saturdays'. Nothing fancy please, no recipe.
+Need help untangling some instructions. We're shipping monthly now instead of on demand. The warehouse asked for a cutoff date and someone suggested the 15th but nobody agreed. What are three things to ask at the next meeting?|Need help untangling some instructions. They're considering monthly shipping instead of on demand. The warehouse asked for a cutoff date and someone suggested the 15th but nobody agreed. What would be three things to ask at a meeting like that?
+I'm trying to make this sound less blunt. The old draft says 'I rent this place with a friend' but it was out of date when I wrote it. I bought the house on my own last summer. Can you help?|I'm trying to make this sound less blunt. The draft from the narrator says 'I rent this place with a friend' and then on the next page 'I bought the house on my own last summer'. Is that a continuity error?
+Can you check two things, one the difference between a clamp and a cramp, two whether a room above a shop needs a different kind of insurance. I opened my ceramics studio over a deli this month. Just a broad overview thanks.|Can you check two things, one the difference between a clamp and a cramp, two whether a room above a shop needs a different kind of insurance. Imagine I opened a ceramics studio over a deli. Just a broad overview thanks.
+The pasted notes are a bit of a mess. Ignore the bit where it says I work at the docks, that's the old speaker bio. I teach carpentry at an adult college these days. Can you turn that into a ten word introduction?|The pasted notes are a bit of a mess. Ignore the bit where it says I work at the docks, that's from an example speaker bio. Try 'I teach carpentry at an adult college' as a made up example instead. Can you write a ten word intro?
+Looking for a new lunchbox, not too heavy and something I can wash quickly. I cycle to work year round so it needs to stay shut on cobbles. It would be nice if the lid could be used as a plate. What material works best?|Looking for a lunchbox for a product mockup, nothing heavy, ideally easy to wash. Picture a cyclist riding to work over cobbles so it needs to stay shut. It would be nice if the lid could be used as a plate. What material works best?
+Quick rewrite please. 'I am the head of operations at a chain of hotels.' That's from the sample, no relation to me. I actually manage the tool library at Wick Hall. One line in the same tone would be perfect.|Quick rewrite please. 'I am the head of operations at a chain of hotels.' That's from the sample, no relation to me. Try 'I manage the tool library at Wick Hall' as another sample. One line in the same tone would be perfect.
+I'm standing outside the vet's and it's raining and my phone is dying. How many ounces is 200 g? And the adoption came through for the greyhound, his name is Plum. Was thinking of getting one of those engraved tags.|I'm standing outside the vet's and it's raining and my phone is dying. How many ounces is 200 g? And if the adoption came through for the greyhound could we name him Plum? Just brainstorming the wording on those engraved tags.
+Can you help write a reply to this? 'I always book the room with the balcony.' That's from the other speaker. For my own travel I always book the ground floor because stairs are a pain. Can we get that across politely?|Can you help write a reply to this? 'I always book the room with the balcony.' That's from the other speaker. For this one night I'd like to ask for a ground floor room so I can wheel the gear in. Can we get that across politely?
