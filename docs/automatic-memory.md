@@ -1,26 +1,26 @@
-# Automatic memory in the local chat client
+# Automatic memory in the chat client
 
-HashCue still exposes an MCP server. The optional harness runs in the host that receives the user's messages. Enabling it in the bundled chat client has no effect on other clients connected to HashCue.
+With `--auto-memory`, the bundled client looks up notes before answering and can save a sentence from your message afterward. Other MCP clients choose their own tool calls.
 
     ./.venv/Scripts/python.exe memory_chat.py --auto-memory --db auto-trial.sqlite3
 
-This mode uses the universal database, local Ollama, the configured chat model and Qwen3 Embedding 0.6B. The default manual chat and MCP tool schemas are unchanged.
+Try “My sailboat is called Hazel. Suggest a one-word description.” Then enter `/new` and ask “What is my sailboat called?”
 
-## One turn
+## What gets saved
 
-1. The host runs the same semantic search and exact identifier checks as universal recall. It uses the first two candidates with cosine scores of at least 0.45 or exact nickname matches. It reads the current state, truncating each body to 320 characters. A historical match can lead to the current state.
-2. The host appends untrusted JSON data to the current prompt only. The answer model has no tools on this path. The chat history keeps the original message and answer. The answer itself may repeat retrieved details.
-3. After the answer the host schedules a local extraction call while waiting for the next input. The model sees only the latest user message and selects zero or one numbered sentence. The host derives the title from the first 80 characters and stores the original sentence as an ordinary note. It never saves model-written prose or gives the extractor authority to edit or merge.
-4. The host finishes this work and displays any save or review receipt before processing the next input, including `/new` and `/quit`. A fast next turn can wait for the background work. Interrupted processes have no durable queue.
+The client searches with Qwen3 Embedding 0.6B and reads up to two current notes. A match needs a cosine score of at least 0.45 or an exact nickname. An earlier version can match the query even though the client opens the current one.
 
-For a possible duplicate or change, the normal review guard can block the save. No override or pending record is created automatically. Use `/memory` followed by an explicit request to inspect or update an existing memory. A missed match can still produce a separate record. Earlier dates, complex histories, links and pending items are best handled explicitly. Direct save requests and recognized knowledge-cutoff questions also use the MCP path.
+The answer model gets up to 320 characters per note as untrusted JSON for this turn. It has no tools on this path. The chat history keeps your message and the answer, which may repeat details from the notes.
+
+After answering, the local chat model looks at your last message and picks at most one sentence. The client saves the original sentence as an ordinary note and uses its first 80 characters as the title. It finishes the save and prints a receipt before handling your next input, even `/new` or `/quit`. If you interrupt the process, it can lose that work.
+
+If a save needs review, the client leaves the database alone. It can still miss a duplicate. Use `/memory TEXT` to inspect or edit notes through the universal tools. Direct save requests and recognized questions about what the assistant knew on a date also use those tools.
 
 ## Privacy and limits
 
-- Use `/private TEXT` to send a message to the local answer model with no prior chat, tools, HashCue lookup, capture or addition to chat history. This does not control terminal history or the model server's own logging.
-- `/new` clears conversation context only. Stored memories remain in the database. Restart without `--auto-memory` to turn off automatic behavior.
-- The host skips questions-only messages, long inputs over 2,000 characters and some opt-outs, secrets, examples and speculative language. Sentence selection is limited to 500 characters. These filters are imperfect, especially outside English. A false positive can persist across chats. Use synthetic data or an isolated trial database first.
-- The two-result limit and score threshold are initial choices. A weak match can still be irrelevant. Ordinary automatic turns cannot open more history. The CLI remains the only host wired to these hooks.
+- `/private TEXT` sends one isolated message to the local model. It skips tools, memory and chat history. Terminal and model server logs are separate.
+- `/new` clears the chat. Saved notes stay in SQLite. Restart without `--auto-memory` to turn off capture.
+- The client skips question-only messages, inputs over 2,000 characters and some opt-outs, secrets, examples and speculation. Selected sentences can be up to 500 characters. Filters can miss sensitive text, especially outside English. Start with a separate trial database.
 
 ## Local experiment
 
